@@ -17,6 +17,27 @@ cargo build --release
 ./target/release/chess-engine
 ```
 
+## Usage
+
+The engine reads commands from stdin:
+
+```
+position startpos moves e2e4 e7e5
+position fen r3k2r/p1ppqpb1/bn2pnp1/3PN3/1p2P3/2N2Q1p/PPPBBPPP/R3K2R w KQkq - 0 1
+perft 5
+d
+quit
+```
+
+`perft N` prints the node count under each root move, then the total.
+
+## Tests
+
+```sh
+cargo test                            # unit tests + quick perft
+cargo test --release -- --ignored     # full perft suite, slower
+```
+
 ## License
 
 MIT

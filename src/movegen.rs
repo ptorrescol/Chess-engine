@@ -125,6 +125,12 @@ impl Board {
         moves
     }
 
+    /// Finds the legal move written in UCI notation, e.g. "e2e4" or
+    /// "e7e8q". Returns None if there is no such legal move.
+    pub fn parse_move(&self, text: &str) -> Option<Move> {
+        self.legal_moves().iter().copied().find(|m| m.to_string() == text)
+    }
+
     /// Every move the pieces can make, including ones that leave our own
     /// king in check.
     pub fn pseudo_legal_moves(&self) -> MoveList {
