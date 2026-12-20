@@ -18,11 +18,18 @@
 //! evaluation sees a pawn won, even when the queen is lost next move (the
 //! "horizon effect"). So at depth 0 we keep searching, but only captures,
 //! until the position is quiet and the evaluation can be trusted.
+//!
+//! Move ordering: alpha-beta gives the same answer whatever order the
+//! moves are tried in, but it only prunes when a good move comes early.
+//! With the best move first at every node it visits roughly the square
+//! root of the positions plain negamax does. So before searching, each
+//! move gets a guess at how good it is (see `order_score`), and the
+//! moves are tried best guess first.
 
 use crate::board::Board;
 use crate::eval::{PIECE_VALUES, evaluate};
-use crate::moves::Move;
-use crate::types::PieceKind;
+use crate::moves::{MAX_MOVES, Move};
+use crate::types::{Color, PieceKind};
 
 /// Score for being checkmated right now. Mates further away are scored
 /// a little closer to zero (one point per ply), so the engine goes for
@@ -36,6 +43,10 @@ const INFINITY: i32 = 32_000;
 /// that much material).
 const MATE_THRESHOLD: i32 = MATE - 1_000;
 
+/// Deepest ply the killer table has room for. The main search never gets
+/// near it with a fixed depth, but it keeps the indexing safe.
+const MAX_PLY: usize = 128;
+
 #[derive(Debug, Clone, Copy)]
 pub struct SearchResult {
     /// None only when the side to move has no legal moves.
@@ -48,10 +59,16 @@ pub struct SearchResult {
 
 /// Best move found with an alpha-beta search to `depth` plies.
 pub fn search(board: &Board, depth: u32) -> SearchResult {
+    let mut ordering = Ordering::new();
     // At the root, alpha is the best score so far: a move only matters
     // if it beats that, so each child is searched with that window.
+    //
+    // The root moves themselves stay in generation order, so on a tie
+    // the same move wins as before (and as in plain negamax). Ordering
+    // the root pays off once iterative deepening gives a best move from
+    // the previous iteration to put first.
     root(board, depth, |b, d, alpha, nodes| {
-        -alpha_beta(b, d, -INFINITY, -alpha, 1, nodes)
+        -alpha_beta(b, d, -INFINITY, -alpha, 1, nodes, &mut ordering)
     })
 }
 
@@ -138,9 +155,10 @@ fn alpha_beta(
     beta: i32,
     ply: i32,
     nodes: &mut u64,
+    ordering: &mut Ordering,
 ) -> i32 {
     *nodes += 1;
-    let moves = board.legal_moves();
+    let mut moves = board.legal_moves();
     if moves.is_empty() {
         return if board.in_check() { -MATE + ply } else { 0 };
     }
@@ -148,15 +166,27 @@ fn alpha_beta(
         return quiescence(board, alpha, beta, nodes);
     }
 
-    for &mv in &moves {
+    let ply_index = (ply as usize).min(MAX_PLY - 1);
+    let mut scores = [0; MAX_MOVES];
+    for (i, &mv) in moves.iter().enumerate() {
+        scores[i] = ordering.order_score(board, mv, ply_index);
+    }
+
+    for i in 0..moves.len() {
+        let mv = pick_best(&mut moves, &mut scores, i);
         let mut next = board.clone();
         next.make_move(mv);
         // The child's window is ours flipped round: what is good for us
         // is bad for them.
-        let score = -alpha_beta(&next, depth - 1, -beta, -alpha, ply + 1, nodes);
+        let score = -alpha_beta(&next, depth - 1, -beta, -alpha, ply + 1, nodes, ordering);
         if score >= beta {
             // Cutoff: this move is already too good, the opponent will
             // avoid this position. No need to try the other moves.
+            // If it was a quiet move, remember it: it will probably be
+            // good in other positions too.
+            if is_quiet(mv) {
+                ordering.record_cutoff(board.side_to_move, mv, ply_index, depth);
+            }
             return beta;
         }
         if score > alpha {
@@ -190,12 +220,16 @@ fn quiescence(board: &Board, mut alpha: i32, beta: i32, nodes: &mut u64) -> i32 
         alpha = stand_pat;
     }
 
+    // Only captures here, so killers and history don't apply: MVV-LVA
+    // alone decides the order.
     let mut captures = board.legal_captures();
-    // Most valuable victim first: taking a queen is more likely to be
-    // good (and cause a cutoff) than taking a pawn.
-    captures.sort_unstable_by_key(|&mv| -victim_value(board, mv));
+    let mut scores = [0; MAX_MOVES];
+    for (i, &mv) in captures.iter().enumerate() {
+        scores[i] = mvv_lva(board, mv);
+    }
 
-    for &mv in &captures {
+    for i in 0..captures.len() {
+        let mv = pick_best(&mut captures, &mut scores, i);
         let mut next = board.clone();
         next.make_move(mv);
         let score = -quiescence(&next, -beta, -alpha, nodes);
@@ -207,6 +241,123 @@ fn quiescence(board: &Board, mut alpha: i32, beta: i32, nodes: &mut u64) -> i32 
         }
     }
     alpha
+}
+
+/// Finds the highest scored move from position `i` on, swaps it into
+/// position `i` and returns it.
+///
+/// This is a selection sort done one step at a time. Sorting the whole
+/// list up front would be wasted work whenever the first move or two
+/// already cause a cutoff, which is exactly what good ordering aims for.
+fn pick_best(moves: &mut [Move], scores: &mut [i32], i: usize) -> Move {
+    let mut best = i;
+    for j in i + 1..moves.len() {
+        if scores[j] > scores[best] {
+            best = j;
+        }
+    }
+    moves.swap(i, best);
+    scores.swap(i, best);
+    moves[i]
+}
+
+/// A move that neither captures nor promotes. Only these go into the
+/// killer and history tables: captures are already ordered well by
+/// MVV-LVA.
+fn is_quiet(mv: Move) -> bool {
+    !mv.is_capture() && mv.promoted_to().is_none()
+}
+
+// Ordering scores, highest tried first. The bands don't overlap, so
+// every capture or queen promotion comes before the killers, the killers
+// before the other quiet moves, and underpromotions come last.
+const TACTICAL_BASE: i32 = 1_000_000;
+const KILLER_1: i32 = 900_000;
+const KILLER_2: i32 = 800_000;
+/// History scores are kept below this so they stay under the killers.
+const HISTORY_MAX: i32 = 400_000;
+const UNDERPROMOTION: i32 = -100_000;
+
+/// What the search learns about quiet moves as it goes.
+struct Ordering {
+    /// Two quiet moves per ply that recently caused a cutoff there.
+    /// Positions at the same ply in sister lines often have the same
+    /// refutation, e.g. a move that attacks a loose piece.
+    killers: [[Option<Move>; 2]; MAX_PLY],
+    /// How often each quiet move, by side, from square and to square,
+    /// has caused a cutoff anywhere in the search, weighted by depth.
+    history: [[[i32; 64]; 64]; 2],
+}
+
+impl Ordering {
+    fn new() -> Ordering {
+        Ordering {
+            killers: [[None; 2]; MAX_PLY],
+            history: [[[0; 64]; 64]; 2],
+        }
+    }
+
+    /// The guess at how good `mv` is, used only to pick the order.
+    fn order_score(&self, board: &Board, mv: Move, ply: usize) -> i32 {
+        match mv.promoted_to() {
+            // Promoting to a rook or bishop is almost never better than
+            // a queen, and a knight only in rare tactics, so try them last.
+            Some(kind) if kind != PieceKind::Queen => return UNDERPROMOTION + mvv_lva(board, mv),
+            Some(_) => return TACTICAL_BASE + mvv_lva(board, mv),
+            None => {}
+        }
+        if mv.is_capture() {
+            return TACTICAL_BASE + mvv_lva(board, mv);
+        }
+        let killers = self.killers[ply];
+        if killers[0] == Some(mv) {
+            KILLER_1
+        } else if killers[1] == Some(mv) {
+            KILLER_2
+        } else {
+            self.history[board.side_to_move.index()][mv.from().index()][mv.to().index()]
+        }
+    }
+
+    /// A quiet move caused a beta cutoff at `ply` with `depth` plies
+    /// left to search.
+    fn record_cutoff(&mut self, side: Color, mv: Move, ply: usize, depth: u32) {
+        let killers = &mut self.killers[ply];
+        if killers[0] != Some(mv) {
+            killers[1] = killers[0];
+            killers[0] = Some(mv);
+        }
+
+        // Deeper cutoffs save more work, so they count for more. Depth
+        // squared is the usual weight: a cutoff near the root is worth
+        // far more than one just above the leaves.
+        let entry = &mut self.history[side.index()][mv.from().index()][mv.to().index()];
+        *entry += (depth * depth) as i32;
+        if *entry >= HISTORY_MAX {
+            // Halve everything rather than clamp, so the moves keep
+            // their order relative to each other.
+            for row in self.history.iter_mut().flatten() {
+                for value in row.iter_mut() {
+                    *value /= 2;
+                }
+            }
+        }
+    }
+}
+
+/// MVV-LVA: most valuable victim, least valuable attacker. The victim
+/// decides first (taking a queen before taking a pawn); between captures
+/// of the same victim, the cheaper attacker goes first, since PxN loses
+/// nothing even if the knight was defended, while QxN might lose the
+/// queen. Promotions count what the pawn turns into as part of the gain.
+fn mvv_lva(board: &Board, mv: Move) -> i32 {
+    let attacker = board
+        .piece_on(mv.from())
+        .map_or(0, |p| PIECE_VALUES[p.kind.index()]);
+    // The king's value is 0 in the evaluation, but as an attacker it
+    // should sort last: it can only take undefended pieces anyway.
+    let attacker = if attacker == 0 { 1_000 } else { attacker };
+    victim_value(board, mv) * 16 - attacker / 10
 }
 
 /// What a capture or promotion wins, ignoring what happens next: the
@@ -377,6 +528,51 @@ mod tests {
                 assert!(ab.nodes <= nm.nodes);
             }
         }
+    }
+
+    #[test]
+    fn pick_best_goes_in_score_order() {
+        let b = Board::startpos();
+        let mut moves = b.legal_moves();
+        let mut scores = [0; MAX_MOVES];
+        for (i, score) in scores[..moves.len()].iter_mut().enumerate() {
+            *score = (i as i32 * 7) % 11;
+        }
+        let mut last = i32::MAX;
+        for i in 0..moves.len() {
+            pick_best(&mut moves, &mut scores, i);
+            assert!(scores[i] <= last);
+            last = scores[i];
+        }
+    }
+
+    #[test]
+    fn captures_ordered_by_mvv_lva() {
+        // White can take the queen on d5 with the pawn or the rook, or
+        // take the knight on b5 with the pawn. PxQ first, then RxQ,
+        // then PxN, and the quiet moves after all of them.
+        let b = Board::from_fen("4k3/8/8/1n1q4/2P5/8/3R4/4K3 w - - 0 1").unwrap();
+        let ordering = Ordering::new();
+        let mut moves = b.legal_moves();
+        let mut scores = [0; MAX_MOVES];
+        for (i, &mv) in moves.iter().enumerate() {
+            scores[i] = ordering.order_score(&b, mv, 1);
+        }
+        let order: Vec<String> = (0..moves.len())
+            .map(|i| pick_best(&mut moves, &mut scores, i).to_string())
+            .collect();
+        assert_eq!(&order[..3], ["c4d5", "d2d5", "c4b5"]);
+    }
+
+    #[test]
+    fn ordering_cuts_nodes() {
+        // Kiwipete depth 3 took about 1.3 million nodes before move
+        // ordering and about 18 thousand after. Catches the ordering
+        // being broken by accident.
+        let b = Board::from_fen("r3k2r/p1ppqpb1/bn2pnp1/3PN3/1p2P3/2N2Q1p/PPPBBPPP/R3K2R w KQkq - 0 1")
+            .unwrap();
+        let r = search(&b, 3);
+        assert!(r.nodes < 100_000, "{}", r.nodes);
     }
 
     #[test]
