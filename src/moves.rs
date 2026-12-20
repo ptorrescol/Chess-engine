@@ -5,7 +5,7 @@
 //! later, when the search stores millions of them.
 
 use std::fmt;
-use std::ops::Deref;
+use std::ops::{Deref, DerefMut};
 
 use crate::types::{PieceKind, Square};
 
@@ -146,6 +146,13 @@ impl Deref for MoveList {
     type Target = [Move];
     fn deref(&self) -> &[Move] {
         &self.moves[..self.len]
+    }
+}
+
+/// Lets the search reorder the moves in place, e.g. with `sort_by_key`.
+impl DerefMut for MoveList {
+    fn deref_mut(&mut self) -> &mut [Move] {
+        &mut self.moves[..self.len]
     }
 }
 

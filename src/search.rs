@@ -12,10 +12,17 @@
 //! never let us get here, so the remaining moves don't need looking at.
 //! The answer is exactly the one plain negamax gives, but far fewer
 //! positions are visited.
+//!
+//! Quiescence search: stopping dead at depth 0 and evaluating is
+//! dangerous in the middle of an exchange. If the last move was QxP the
+//! evaluation sees a pawn won, even when the queen is lost next move (the
+//! "horizon effect"). So at depth 0 we keep searching, but only captures,
+//! until the position is quiet and the evaluation can be trusted.
 
 use crate::board::Board;
-use crate::eval::evaluate;
+use crate::eval::{PIECE_VALUES, evaluate};
 use crate::moves::Move;
+use crate::types::PieceKind;
 
 /// Score for being checkmated right now. Mates further away are scored
 /// a little closer to zero (one point per ply), so the engine goes for
@@ -105,7 +112,9 @@ fn negamax(board: &Board, depth: u32, ply: i32, nodes: &mut u64) -> i32 {
         return if board.in_check() { -MATE + ply } else { 0 };
     }
     if depth == 0 {
-        return evaluate(board);
+        // Same capture search as alpha-beta uses, with a window that
+        // cuts nothing off, so the two searches still agree exactly.
+        return quiescence(board, -INFINITY, INFINITY, nodes);
     }
 
     let mut best = -INFINITY;
@@ -136,7 +145,7 @@ fn alpha_beta(
         return if board.in_check() { -MATE + ply } else { 0 };
     }
     if depth == 0 {
-        return evaluate(board);
+        return quiescence(board, alpha, beta, nodes);
     }
 
     for &mv in &moves {
@@ -155,6 +164,66 @@ fn alpha_beta(
         }
     }
     alpha
+}
+
+/// Searches captures only, until the position is quiet. Same window
+/// rules as `alpha_beta`.
+///
+/// "Stand pat": the side to move is never forced to capture, so it can
+/// always settle for the static evaluation. That makes the evaluation a
+/// lower bound on the score, and if it already reaches beta we can stop.
+///
+/// There is no depth limit: every capture removes a piece, so capture
+/// sequences always run out.
+///
+/// Known simplification: when in check, standing pat isn't really
+/// allowed (the side to move must get out of check), and only captures
+/// are tried. Handling that properly can come later.
+fn quiescence(board: &Board, mut alpha: i32, beta: i32, nodes: &mut u64) -> i32 {
+    *nodes += 1;
+
+    let stand_pat = evaluate(board);
+    if stand_pat >= beta {
+        return beta;
+    }
+    if stand_pat > alpha {
+        alpha = stand_pat;
+    }
+
+    let mut captures = board.legal_captures();
+    // Most valuable victim first: taking a queen is more likely to be
+    // good (and cause a cutoff) than taking a pawn.
+    captures.sort_unstable_by_key(|&mv| -victim_value(board, mv));
+
+    for &mv in &captures {
+        let mut next = board.clone();
+        next.make_move(mv);
+        let score = -quiescence(&next, -beta, -alpha, nodes);
+        if score >= beta {
+            return beta;
+        }
+        if score > alpha {
+            alpha = score;
+        }
+    }
+    alpha
+}
+
+/// What a capture or promotion wins, ignoring what happens next: the
+/// captured piece, plus the gain from promoting a pawn. Only used to
+/// decide which move to try first.
+fn victim_value(board: &Board, mv: Move) -> i32 {
+    let captured = if mv.is_en_passant() {
+        PIECE_VALUES[PieceKind::Pawn.index()]
+    } else {
+        board
+            .piece_on(mv.to())
+            .map_or(0, |p| PIECE_VALUES[p.kind.index()])
+    };
+    let promotion = mv.promoted_to().map_or(0, |kind| {
+        PIECE_VALUES[kind.index()] - PIECE_VALUES[PieceKind::Pawn.index()]
+    });
+    captured + promotion
 }
 
 /// Number of moves until mate if `score` is a mate score: positive when
@@ -239,16 +308,68 @@ mod tests {
     }
 
     #[test]
+    fn takes_hanging_knight() {
+        let fen = "4k3/8/8/3n4/8/8/3R4/4K3 w - - 0 1";
+        let (mv, score) = best(fen, 1);
+        assert_eq!(mv, "d2d5");
+        assert!(score > 200, "{score}");
+    }
+
+    #[test]
+    fn leaves_pawn_defended_by_pawn() {
+        // Qxd6 wins a pawn, but cxd6 then wins the queen. Without
+        // quiescence a depth 1 search stops right after Qxd6 and takes.
+        let fen = "4k3/2p5/3p4/8/8/8/3Q4/4K3 w - - 0 1";
+        for depth in 1..=3 {
+            let (mv, score) = best(fen, depth);
+            assert_ne!(mv, "d2d6", "depth {depth}");
+            assert!(score < 795, "depth {depth}: {score}");
+        }
+    }
+
+    #[test]
+    fn no_fake_advantage_after_e4_e5() {
+        // Before quiescence, depth 3 rated White at +130: the search ended
+        // on a capture and never saw the recapture.
+        let b = Board::from_fen("rnbqkbnr/pppp1ppp/8/4p3/4P3/8/PPPP1PPP/RNBQKBNR w KQkq - 0 2")
+            .unwrap();
+        for depth in 1..=3 {
+            let r = search(&b, depth);
+            assert!(r.score.abs() <= 60, "depth {depth}: {}", r.score);
+        }
+    }
+
+    #[test]
+    fn quiescence_finds_recapture() {
+        // White to move, already a pawn up on material, nothing to take:
+        // quiescence is just the evaluation.
+        let quiet = Board::from_fen("4k3/8/8/8/8/8/4P3/4K3 w - - 0 1").unwrap();
+        let mut nodes = 0;
+        assert_eq!(quiescence(&quiet, -INFINITY, INFINITY, &mut nodes), evaluate(&quiet));
+        assert_eq!(nodes, 1);
+        // Black just played ...Rxd4 and White can take back with the
+        // pawn on c3, so the position is worth a rook to White, not
+        // what the static evaluation says.
+        let b = Board::from_fen("4k3/8/8/8/3r4/2P5/8/4K3 w - - 0 1").unwrap();
+        let mut nodes = 0;
+        let q = quiescence(&b, -INFINITY, INFINITY, &mut nodes);
+        assert!(q > evaluate(&b) + 400, "{q} vs {}", evaluate(&b));
+    }
+
+    #[test]
     fn alpha_beta_matches_negamax() {
+        // Plain negamax runs the capture search with no pruning at all,
+        // which gets very slow in positions full of captures, so the
+        // busy middlegames are only checked to depth 2.
         let fens = [
-            "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1",
-            "r3k2r/p1ppqpb1/bn2pnp1/3PN3/1p2P3/2N2Q1p/PPPBBPPP/R3K2R w KQkq - 0 1",
-            "8/2p5/3p4/KP5r/1R3p1k/8/4P1P1/8 w - - 0 1",
-            "r1bqkb1r/pppp1ppp/2n2n2/4p3/2B1P3/5N2/PPPP1PPP/RNBQK2R b KQkq - 4 4",
+            ("rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1", 3),
+            ("r3k2r/p1ppqpb1/bn2pnp1/3PN3/1p2P3/2N2Q1p/PPPBBPPP/R3K2R w KQkq - 0 1", 2),
+            ("8/2p5/3p4/KP5r/1R3p1k/8/4P1P1/8 w - - 0 1", 3),
+            ("r1bqkb1r/pppp1ppp/2n2n2/4p3/2B1P3/5N2/PPPP1PPP/RNBQK2R b KQkq - 4 4", 2),
         ];
-        for fen in fens {
+        for (fen, max_depth) in fens {
             let b = Board::from_fen(fen).unwrap();
-            for depth in 1..=3 {
+            for depth in 1..=max_depth {
                 let ab = search(&b, depth);
                 let nm = search_negamax(&b, depth);
                 assert_eq!(ab.best_move, nm.best_move, "{fen} depth {depth}");

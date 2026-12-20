@@ -125,6 +125,21 @@ impl Board {
         moves
     }
 
+    /// Legal captures and queen promotions: the moves that change the
+    /// material balance, which is what quiescence search looks at.
+    /// Underpromotions are left out; they almost never beat a queen.
+    ///
+    /// For now this just filters the full legal move list. A generator
+    /// that only produces captures would be faster.
+    pub fn legal_captures(&self) -> MoveList {
+        let mut moves = self.legal_moves();
+        moves.retain(|mv| match mv.promoted_to() {
+            Some(kind) => kind == PieceKind::Queen,
+            None => mv.is_capture(),
+        });
+        moves
+    }
+
     /// Finds the legal move written in UCI notation, e.g. "e2e4" or
     /// "e7e8q". Returns None if there is no such legal move.
     pub fn parse_move(&self, text: &str) -> Option<Move> {
@@ -448,5 +463,20 @@ mod tests {
         play(&mut b, "e2e4");
         assert_eq!(b.halfmove_clock, 0);
         assert_eq!(b.side_to_move, Color::Black);
+    }
+
+    #[test]
+    fn legal_captures() {
+        assert_eq!(Board::startpos().legal_captures().len(), 0);
+        // Kiwipete has 8 captures at the root.
+        let kiwi = board("r3k2r/p1ppqpb1/bn2pnp1/3PN3/1p2P3/2N2Q1p/PPPBBPPP/R3K2R w KQkq - 0 1");
+        assert_eq!(kiwi.legal_captures().len(), 8);
+        // Pawn on b7 can push to b8 or take on a8 or c8. Only the queen
+        // promotions are kept: b8q, bxa8q, bxc8q. Plus Rxa8 (the rook on
+        // a1 sees a8 up the open file).
+        let promo = board("r1n1k3/1P6/8/8/8/8/8/R3K3 w - - 0 1");
+        let mut found: Vec<String> = promo.legal_captures().iter().map(|m| m.to_string()).collect();
+        found.sort();
+        assert_eq!(found, ["a1a8", "b7a8q", "b7b8q", "b7c8q"]);
     }
 }
