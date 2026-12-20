@@ -5,12 +5,14 @@ use chess_engine::attacks;
 use chess_engine::board::Board;
 use chess_engine::eval;
 use chess_engine::perft::divide;
+use chess_engine::search;
 
 const HELP: &str = "\
 commands:
   position startpos [moves e2e4 ...]
   position fen <fen> [moves e2e4 ...]
   perft <depth>
+  go depth <n>  search n moves ahead, print the best move
   eval       show the static evaluation
   d          show the board
   quit";
@@ -34,6 +36,10 @@ fn main() {
             },
             ["perft", depth] => match depth.parse() {
                 Ok(depth) => run_perft(&board, depth),
+                Err(_) => println!("error: depth must be a number"),
+            },
+            ["go", "depth", depth] => match depth.parse() {
+                Ok(depth) => run_search(&board, depth),
                 Err(_) => println!("error: depth must be a number"),
             },
             ["eval"] => print_eval(&board),
@@ -79,6 +85,22 @@ fn run_perft(board: &Board, depth: u32) {
     let secs = elapsed.as_secs_f64();
     let nps = if secs > 0.0 { (nodes as f64 / secs) as u64 } else { 0 };
     eprintln!("time: {:.3}s, {nps} nodes/s", secs);
+}
+
+fn run_search(board: &Board, depth: u32) {
+    let start = Instant::now();
+    let result = search::search(board, depth);
+    let ms = start.elapsed().as_millis();
+
+    let score = match search::mate_in(result.score) {
+        Some(n) => format!("mate {n}"),
+        None => format!("cp {}", result.score),
+    };
+    println!("info depth {depth} score {score} nodes {} time {ms}", result.nodes);
+    match result.best_move {
+        Some(mv) => println!("bestmove {mv}"),
+        None => println!("bestmove (none)"),
+    }
 }
 
 fn print_eval(board: &Board) {
