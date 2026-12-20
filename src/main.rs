@@ -3,6 +3,7 @@ use std::time::Instant;
 
 use chess_engine::attacks;
 use chess_engine::board::Board;
+use chess_engine::eval;
 use chess_engine::perft::divide;
 
 const HELP: &str = "\
@@ -10,6 +11,7 @@ commands:
   position startpos [moves e2e4 ...]
   position fen <fen> [moves e2e4 ...]
   perft <depth>
+  eval       show the static evaluation
   d          show the board
   quit";
 
@@ -34,6 +36,7 @@ fn main() {
                 Ok(depth) => run_perft(&board, depth),
                 Err(_) => println!("error: depth must be a number"),
             },
+            ["eval"] => print_eval(&board),
             ["help"] => println!("{HELP}"),
             _ => println!("unknown command: {line}\n{HELP}"),
         }
@@ -76,4 +79,14 @@ fn run_perft(board: &Board, depth: u32) {
     let secs = elapsed.as_secs_f64();
     let nps = if secs > 0.0 { (nodes as f64 / secs) as u64 } else { 0 };
     eprintln!("time: {:.3}s, {nps} nodes/s", secs);
+}
+
+fn print_eval(board: &Board) {
+    let parts = eval::eval_parts(board);
+    println!("             white   black");
+    println!("material   {:7} {:7}", parts.material[0], parts.material[1]);
+    println!("squares    {:7} {:7}", parts.pst[0], parts.pst[1]);
+    println!("phase: {}", if parts.endgame { "endgame" } else { "middlegame" });
+    println!("score (white's view): {}", parts.white_score());
+    println!("score (side to move): {}", eval::evaluate(board));
 }
