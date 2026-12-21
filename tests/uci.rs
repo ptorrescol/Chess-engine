@@ -1,0 +1,314 @@
+//! Runs the real program and talks to it the way a GUI does.
+
+use std::io::{BufRead, BufReader, Write};
+use std::process::{Child, ChildStdin, Command, Stdio};
+use std::sync::mpsc::{Receiver, channel};
+use std::thread;
+use std::time::{Duration, Instant};
+
+use chess_engine::board::Board;
+use chess_engine::types::PieceKind;
+
+struct Engine {
+    child: Child,
+    stdin: ChildStdin,
+    lines: Receiver<String>,
+}
+
+impl Engine {
+    fn start(path: &str) -> Engine {
+        let mut child = Command::new(path)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .spawn()
+            .expect("can't start the engine");
+        let stdin = child.stdin.take().unwrap();
+        let stdout = BufReader::new(child.stdout.take().unwrap());
+        let (sender, lines) = channel();
+        thread::spawn(move || {
+            for line in stdout.lines().map_while(Result::ok) {
+                if sender.send(line).is_err() {
+                    break;
+                }
+            }
+        });
+        Engine { child, stdin, lines }
+    }
+
+    fn ours() -> Engine {
+        Engine::start(env!("CARGO_BIN_EXE_chess-engine"))
+    }
+
+    fn send(&mut self, command: &str) {
+        writeln!(self.stdin, "{command}").expect("the engine is gone");
+    }
+
+    /// Waits for a line starting with `start` and returns the rest of it.
+    fn wait_for(&self, start: &str) -> String {
+        loop {
+            let line = self
+                .lines
+                .recv_timeout(Duration::from_secs(10))
+                .unwrap_or_else(|_| panic!("no '{start}' from the engine"));
+            if let Some(rest) = line.strip_prefix(start) {
+                return rest.trim().to_string();
+            }
+        }
+    }
+
+    fn is_quiet_for(&self, time: Duration) -> bool {
+        let end = Instant::now() + time;
+        while let Ok(line) = self.lines.recv_timeout(end.saturating_duration_since(Instant::now())) {
+            if line.starts_with("bestmove") {
+                return false;
+            }
+        }
+        true
+    }
+}
+
+impl Drop for Engine {
+    fn drop(&mut self) {
+        self.child.kill().ok();
+        self.child.wait().ok();
+    }
+}
+
+#[test]
+fn handshake() {
+    let mut engine = Engine::ours();
+    engine.send("uci");
+    engine.wait_for("id name");
+    engine.wait_for("uciok");
+    engine.send("setoption name Hash value 16");
+    engine.send("isready");
+    engine.wait_for("readyok");
+    engine.send("ucinewgame");
+    engine.send("position startpos moves e2e4");
+    engine.send("go depth 3");
+    let mv = engine.wait_for("bestmove");
+    let mut board = Board::startpos();
+    board.make_move(board.parse_move("e2e4").unwrap());
+    assert!(board.parse_move(&mv).is_some(), "{mv}");
+    engine.send("quit");
+    assert!(engine.child.wait().unwrap().success());
+}
+
+#[test]
+fn infinite_search_waits_for_stop() {
+    let mut engine = Engine::ours();
+    // The second one is mate in one: found at once, but the answer still
+    // has to wait.
+    for position in ["startpos", "fen 6k1/5ppp/8/8/8/8/8/R5K1 w - - 0 1"] {
+        engine.send(&format!("position {position}"));
+        engine.send("go infinite");
+        assert!(engine.is_quiet_for(Duration::from_millis(200)), "{position}");
+        engine.send("isready");
+        engine.wait_for("readyok");
+        engine.send("stop");
+        engine.wait_for("bestmove");
+    }
+    // Nothing to stop: no second answer.
+    engine.send("stop");
+    assert!(engine.is_quiet_for(Duration::from_millis(50)));
+    engine.send("go infinite");
+    engine.send("quit");
+    assert!(engine.child.wait().unwrap().success());
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum Outcome {
+    Mate { winner: usize },
+    Stalemate,
+    Repetition,
+    FiftyMoves,
+    BareKings,
+    /// The player who ran out of time.
+    TimeLoss(usize),
+}
+
+/// What counts as the same position: the FEN without the move counters.
+fn position_id(board: &Board) -> String {
+    let fen = board.to_fen();
+    fen.split(' ').take(4).collect::<Vec<_>>().join(" ")
+}
+
+struct Finished {
+    outcome: Outcome,
+    plies: usize,
+    /// The least time each player had left at any point.
+    lowest_clock: [Duration; 2],
+}
+
+/// Plays one game, keeping the clocks like a GUI: from sending "go" until
+/// the answer arrives.
+fn play_game(players: &mut [Engine; 2], opening: &[String], clock: Duration, inc: Duration) -> Finished {
+    let mut board = Board::startpos();
+    let mut moves: Vec<String> = Vec::new();
+    let mut seen = vec![position_id(&board)];
+    for text in opening {
+        board.make_move(board.parse_move(text).unwrap());
+        moves.push(text.clone());
+        seen.push(position_id(&board));
+    }
+    for engine in players.iter_mut() {
+        engine.send("ucinewgame");
+        // Starting the program isn't on the clock.
+        engine.send("isready");
+        engine.wait_for("readyok");
+    }
+
+    let mut left = [clock; 2];
+    let mut lowest = [clock; 2];
+    let outcome = loop {
+        let side = moves.len() % 2;
+        if board.legal_moves().is_empty() {
+            break if board.in_check() { Outcome::Mate { winner: 1 - side } } else { Outcome::Stalemate };
+        }
+        if board.halfmove_clock >= 100 {
+            break Outcome::FiftyMoves;
+        }
+        let id = position_id(&board);
+        if seen.iter().filter(|&s| *s == id).count() >= 3 {
+            break Outcome::Repetition;
+        }
+        if board.occupied() == board.kind(PieceKind::King) {
+            break Outcome::BareKings;
+        }
+
+        let engine = &mut players[side];
+        engine.send(&format!("position startpos moves {}", moves.join(" ")));
+        engine.send(&format!(
+            "go wtime {} btime {} winc {} binc {}",
+            left[0].as_millis(),
+            left[1].as_millis(),
+            inc.as_millis(),
+            inc.as_millis()
+        ));
+        let start = Instant::now();
+        let answer = engine.wait_for("bestmove");
+        let spent = start.elapsed();
+        if spent > left[side] {
+            break Outcome::TimeLoss(side);
+        }
+        left[side] -= spent;
+        lowest[side] = lowest[side].min(left[side]);
+        left[side] += inc;
+
+        let mv = board
+            .parse_move(&answer)
+            .unwrap_or_else(|| panic!("illegal move {answer} after {}", moves.join(" ")));
+        board.make_move(mv);
+        moves.push(answer);
+        seen.push(position_id(&board));
+    };
+    Finished { outcome, plies: moves.len(), lowest_clock: lowest }
+}
+
+/// A few random legal moves, so that the games are not all the same.
+fn random_opening(seed: u64, plies: usize) -> Vec<String> {
+    let mut state = seed.wrapping_mul(0x9E37_79B9_7F4A_7C15) | 1;
+    let mut board = Board::startpos();
+    let mut opening = Vec::new();
+    while opening.len() < plies {
+        let moves = board.legal_moves();
+        state ^= state << 13;
+        state ^= state >> 7;
+        state ^= state << 17;
+        let mv = moves[(state >> 32) as usize % moves.len()];
+        opening.push(mv.to_string());
+        board.make_move(mv);
+        if board.legal_moves().is_empty() {
+            // Mated already: start over.
+            board = Board::startpos();
+            opening.clear();
+        }
+    }
+    opening
+}
+
+#[test]
+fn plays_a_fast_game() {
+    let mut players = [Engine::ours(), Engine::ours()];
+    let clock = Duration::from_millis(1_000);
+    let game = play_game(&mut players, &random_opening(1, 6), clock, Duration::ZERO);
+    assert!(!matches!(game.outcome, Outcome::TimeLoss(_)), "{:?} after {} plies", game.outcome, game.plies);
+}
+
+/// A match at bullet speeds. Takes a minute or so:
+///
+/// ```sh
+/// cargo test --release --test uci -- --ignored --nocapture
+/// ```
+///
+/// Set OPPONENT to the path of another engine to play against that one,
+/// GAMES to the number of games at each speed, and SPEED to something like
+/// "500+0" (clock and increment in milliseconds) for just that speed.
+#[test]
+#[ignore]
+fn never_loses_on_time() {
+    let opponent = std::env::var("OPPONENT").ok();
+    let games: u64 = std::env::var("GAMES").map_or(12, |n| n.parse().unwrap());
+    let mut time_losses = 0;
+    let speeds = std::env::var("SPEED").unwrap_or("500+0 1000+0 1000+10 3000+0".to_string());
+    for speed in speeds.split_whitespace() {
+        let (clock, inc) = speed.split_once('+').expect("SPEED is clock+increment");
+        let (clock, inc): (u64, u64) = (clock.parse().unwrap(), inc.parse().unwrap());
+        // Four games at a time, two engines each of which only one thinks.
+        let workers: Vec<_> = (0..4u64)
+            .map(|worker| {
+                let opponent = opponent.clone();
+                thread::spawn(move || {
+                    let mut results = Vec::new();
+                    for n in (worker..games).step_by(4) {
+                        let other = match &opponent {
+                            Some(path) => Engine::start(path),
+                            None => Engine::ours(),
+                        };
+                        // Each opening is played twice, once with each color.
+                        let ours = (n % 2) as usize;
+                        let mut players = [Engine::ours(), other];
+                        if ours == 1 {
+                            players.swap(0, 1);
+                        }
+                        let opening = random_opening(n / 2 + 1, 6);
+                        let (clock, inc) = (Duration::from_millis(clock), Duration::from_millis(inc));
+                        results.push((ours, play_game(&mut players, &opening, clock, inc)));
+                    }
+                    results
+                })
+            })
+            .collect();
+        let results: Vec<_> = workers.into_iter().flat_map(|w| w.join().unwrap()).collect();
+
+        let (mut wins, mut losses, mut draws) = (0, 0, 0);
+        let (mut late, mut other_late) = (0, 0);
+        let mut lowest = Duration::MAX;
+        let mut longest = 0;
+        for (ours, game) in &results {
+            match game.outcome {
+                Outcome::Mate { winner } if winner == *ours => wins += 1,
+                Outcome::Mate { .. } => losses += 1,
+                Outcome::TimeLoss(side) if side == *ours => late += 1,
+                Outcome::TimeLoss(_) => other_late += 1,
+                _ => draws += 1,
+            }
+            lowest = lowest.min(game.lowest_clock[*ours]);
+            longest = longest.max(game.plies);
+        }
+        let count = |o: Outcome| results.iter().filter(|(_, g)| g.outcome == o).count();
+        println!(
+            "{clock}+{inc} ms: {wins} wins, {losses} losses, {draws} draws \
+             ({} repetition, {} fifty moves), {late} lost on time, \
+             {other_late} won on time, longest {longest} plies, lowest clock {lowest:?}",
+            count(Outcome::Repetition),
+            count(Outcome::FiftyMoves),
+        );
+        time_losses += late;
+        // Playing itself, the other side is this engine too.
+        if opponent.is_none() {
+            time_losses += other_late;
+        }
+    }
+    assert_eq!(time_losses, 0);
+}

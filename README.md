@@ -19,7 +19,7 @@ cargo build --release
 
 ## Usage
 
-The engine reads commands from stdin:
+Add the program as a UCI engine in a chess GUI, or type commands by hand (`help` lists them all):
 
 ```
 position startpos moves e2e4 e7e5
@@ -36,6 +36,8 @@ quit
 ```
 go depth 6
 go movetime 50
+go infinite
+stop
 go wtime 60000 btime 60000 winc 1000 binc 1000
 ```
 
@@ -45,7 +47,8 @@ Times are in milliseconds.
 
 ```sh
 cargo test                            # unit tests + quick perft
-cargo test --release -- --ignored     # full perft suite, slower
+cargo test --release --test perft -- --ignored            # full perft suite, slower
+cargo test --release --test uci -- --ignored --nocapture  # fast games against itself
 ```
 
 ## License
