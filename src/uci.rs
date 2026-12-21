@@ -344,6 +344,7 @@ fn print_eval(board: &Board) {
     println!("             white   black");
     println!("material   {:7} {:7}", parts.material[0], parts.material[1]);
     println!("squares    {:7} {:7}", parts.pst[0], parts.pst[1]);
+    println!("mop-up     {:7} {:7}", parts.mop_up[0], parts.mop_up[1]);
     println!("phase: {}", if parts.endgame { "endgame" } else { "middlegame" });
     println!("score (white's view): {}", parts.white_score());
     println!("score (side to move): {}", eval::evaluate(board));

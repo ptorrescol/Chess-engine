@@ -1083,8 +1083,8 @@ mod tests {
 
     #[test]
     fn mates_in_time_with_a_kept_table() {
-        // King and queen against king, both sides played with one table.
-        let mut board = Board::from_fen("8/8/8/3k4/8/8/8/Q3K3 w - - 0 1").unwrap();
+        // King and rook against king, both sides played with one table.
+        let mut board = Board::from_fen("8/8/8/3k4/8/8/8/R3K3 w - - 0 1").unwrap();
         let mut tt = TranspositionTable::new(1);
         let mut keys = Vec::new();
         for _ in 0..100 {

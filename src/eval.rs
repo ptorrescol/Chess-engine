@@ -4,6 +4,11 @@
 //! values are Tomasz Michniewski's "Simplified Evaluation Function" from
 //! the Chess Programming Wiki, a well known starting set.
 //!
+//! On top of that there is a "mop-up" bonus for mating a lone king. A
+//! mate with king and rook can be sixteen moves away, much further than
+//! the search sees, and until then every position is just "a rook up".
+//! The bonus makes the steps on the way there count as progress.
+//!
 //! Scores are in centipawns (100 = one pawn). `evaluate` returns the score
 //! from the point of view of the side to move: positive means the side to
 //! move is better. That is what a negamax search wants.
@@ -151,19 +156,57 @@ pub fn is_endgame(board: &Board) -> bool {
     })
 }
 
+/// Mop-up points for each step the lone king is away from the centre.
+const MOP_UP_EDGE: i32 = 10;
+
+/// Mop-up points for each step closer together the two kings are.
+const MOP_UP_KINGS: i32 = 20;
+
+/// The bonus for `color` when the opponent has only the king left and
+/// `color` still has a rook or queen: drive that king to the edge, best
+/// of all into a corner, and bring our own king closer, because neither
+/// a rook nor a queen can mate without its help.
+fn mop_up(board: &Board, color: Color) -> i32 {
+    let them = color.flip();
+    if board.color(them).count() > 1 {
+        return 0;
+    }
+    let majors = board.pieces(color, PieceKind::Rook) | board.pieces(color, PieceKind::Queen);
+    if majors.is_empty() {
+        return 0;
+    }
+    let ours = board.king_square(color);
+    let theirs = board.king_square(them);
+    MOP_UP_EDGE * centre_distance(theirs) + MOP_UP_KINGS * (14 - distance(ours, theirs))
+}
+
+/// Steps along ranks and files from the nearest of the four centre
+/// squares: 0 on those, 6 in a corner.
+fn centre_distance(sq: Square) -> i32 {
+    let from_middle = |x: u8| (3 - x as i32).max(x as i32 - 4);
+    from_middle(sq.file()) + from_middle(sq.rank())
+}
+
+/// Steps along ranks and files between two squares, at most 14.
+fn distance(a: Square, b: Square) -> i32 {
+    (a.file().abs_diff(b.file()) + a.rank().abs_diff(b.rank())) as i32
+}
+
 /// The parts of the evaluation, kept apart so the `eval` command can show
 /// where the score comes from. Index 0 is white, 1 is black.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct EvalParts {
     pub material: [i32; 2],
     pub pst: [i32; 2],
+    pub mop_up: [i32; 2],
     pub endgame: bool,
 }
 
 impl EvalParts {
     /// Total from white's point of view.
     pub fn white_score(&self) -> i32 {
-        (self.material[0] + self.pst[0]) - (self.material[1] + self.pst[1])
+        let total = |side: usize| self.material[side] + self.pst[side] + self.mop_up[side];
+        total(0) - total(1)
     }
 }
 
@@ -178,6 +221,7 @@ pub fn eval_parts(board: &Board) -> EvalParts {
                 parts.pst[color.index()] += pst_value(kind, color, sq, endgame);
             }
         }
+        parts.mop_up[color.index()] = mop_up(board, color);
     }
     parts
 }
@@ -255,6 +299,7 @@ mod tests {
             "r3k2r/p1ppqpb1/bn2pnp1/3PN3/1p2P3/2N2Q1p/PPPBBPPP/R3K2R w KQkq - 0 1",
             "8/2p5/3p4/KP5r/1R3p1k/8/4P1P1/8 w - - 0 1",
             "4k3/8/8/3q4/8/8/2N5/4K3 b - - 0 1",
+            "8/8/2k5/8/4K3/8/8/7R w - - 0 1",
         ];
         for fen in fens {
             let b = Board::from_fen(fen).unwrap();
@@ -292,5 +337,32 @@ mod tests {
         // Queen plus one minor still counts as endgame; queen plus rook does not.
         assert!(is_endgame(&Board::from_fen("4k3/8/8/8/8/8/8/2NQK3 w - - 0 1").unwrap()));
         assert!(!is_endgame(&Board::from_fen("4k3/8/8/8/8/8/8/R2QK3 w - - 0 1").unwrap()));
+    }
+
+    #[test]
+    fn mop_up_rewards_progress() {
+        // The lone king is pushed back, always five steps from ours.
+        let centre = eval_fen("8/8/4k3/8/1K6/8/8/7R w - - 0 1");
+        let edge = eval_fen("2k5/8/8/8/1K6/8/8/7R w - - 0 1");
+        let corner = eval_fen("k7/8/8/8/1K6/8/8/7R w - - 0 1");
+        assert!(centre < edge && edge < corner);
+
+        // Our king comes closer. Both squares are equally good in the
+        // king table, so the difference is all mop-up.
+        let far = eval_fen("k7/8/8/8/4K3/8/8/7R w - - 0 1");
+        let near = eval_fen("k7/8/8/3K4/8/8/8/7R w - - 0 1");
+        assert!(far < near);
+    }
+
+    #[test]
+    fn mop_up_only_against_a_lone_king() {
+        let bonus = |fen: &str| eval_parts(&Board::from_fen(fen).unwrap()).mop_up;
+        let [white, black] = bonus("k7/8/8/8/3K4/8/8/7R w - - 0 1");
+        assert!(white > 0 && black == 0);
+        let [white, black] = bonus("k7/8/8/8/3K4/8/8/7q w - - 0 1");
+        assert!(white == 0 && black > 0);
+        // The other side still has a pawn, or there is nothing to mate with.
+        assert_eq!(bonus("k7/p7/8/8/3K4/8/8/7R w - - 0 1"), [0, 0]);
+        assert_eq!(bonus("k7/8/8/8/3K4/8/P7/7B w - - 0 1"), [0, 0]);
     }
 }
