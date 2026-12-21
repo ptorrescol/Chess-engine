@@ -85,10 +85,13 @@ impl TimeBudget {
         }
         // Expect the next depth to grow as much as the last one did, and
         // at least twice. If that doesn't fit, save the time for later.
+        // The first depths often come straight from the transposition
+        // table and take no time at all, so the growth right after them
+        // means nothing and is capped.
         let growth = if previous.is_zero() {
             2.0
         } else {
-            (last.as_secs_f64() / previous.as_secs_f64()).max(2.0)
+            (last.as_secs_f64() / previous.as_secs_f64()).clamp(2.0, 8.0)
         };
         let next = last.as_secs_f64() * growth;
         elapsed.as_secs_f64() + next < self.hard.as_secs_f64()
@@ -175,6 +178,8 @@ mod tests {
         assert!(b.allows_next_depth(ms(10), ms(0)));
         // Always expect it to double, even if the last one was quick.
         assert!(!b.allows_next_depth(ms(25_000), ms(25_000)));
+        // A hundred times slower than the last: that one was free.
+        assert!(b.allows_next_depth(ms(1_000), ms(10)));
         let empty = TimeBudget::from_clock(Instant::now(), ms(0), ms(0), None);
         assert!(!empty.allows_next_depth(ms(0), ms(0)));
         assert!(empty.out_of_time());

@@ -13,14 +13,14 @@
 //! engine: bestmove e7e5
 //! ```
 //!
-//! The engine has no memory between moves: every time, the GUI sends the
-//! whole game again with "position".
+//! The GUI sends the whole game again with "position" before every move.
+//! All the engine itself keeps between moves is the transposition table.
 //!
 //! The search runs on its own thread. This one only reads commands, so it
 //! can react to "stop" or "isready" while the engine is thinking.
 
 use std::io::{self, BufRead, Write};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
@@ -31,6 +31,7 @@ use crate::eval;
 use crate::perft::divide;
 use crate::search::{self, Limits, SearchResult};
 use crate::time::TimeBudget;
+use crate::tt::{self, TranspositionTable};
 use crate::types::Color;
 
 const HELP: &str = "\
@@ -48,7 +49,7 @@ commands:
   eval       show the static evaluation
   d          show the board
   quit
-from a GUI: uci, isready, ucinewgame";
+from a GUI: uci, isready, ucinewgame, setoption name Hash value <MB>";
 
 /// Reads and answers commands until "quit" or the end of the input.
 pub fn run() {
@@ -56,6 +57,9 @@ pub fn run() {
     attacks::init();
     println!("chess-engine {}", env!("CARGO_PKG_VERSION"));
 
+    // Every search locks the table until it's done, and there is only one
+    // search at a time, so nobody ever waits for it.
+    let table = Arc::new(Mutex::new(TranspositionTable::new(tt::DEFAULT_MB)));
     let mut game = Game::new();
     let mut running: Option<Search> = None;
     for line in io::stdin().lock().lines() {
@@ -68,12 +72,18 @@ pub fn run() {
             ["uci"] => {
                 println!("id name chess-engine {}", env!("CARGO_PKG_VERSION"));
                 println!("id author Pablo");
+                println!(
+                    "option name Hash type spin default {} min 1 max {}",
+                    tt::DEFAULT_MB,
+                    tt::MAX_MB
+                );
                 println!("uciok");
             }
             ["isready"] => println!("readyok"),
             ["ucinewgame"] => {
                 stop(&mut running);
                 game = Game::new();
+                table.lock().unwrap().clear();
             }
             ["position", rest @ ..] => match Game::parse(rest) {
                 Ok(g) => game = g,
@@ -82,7 +92,7 @@ pub fn run() {
             ["go", rest @ ..] => match parse_go(rest, game.board.side_to_move, received) {
                 Ok(go) => {
                     stop(&mut running);
-                    running = Some(Search::start(&game, go, received));
+                    running = Some(Search::start(&game, go, received, &table));
                 }
                 Err(e) => println!("info string error: {e}"),
             },
@@ -91,7 +101,16 @@ pub fn run() {
                 stop(&mut running);
                 return;
             }
-            // There are no options yet and no debug mode.
+            ["setoption", "name", name, "value", value] if name.eq_ignore_ascii_case("hash") => {
+                match value.parse() {
+                    Ok(megabytes) => {
+                        stop(&mut running);
+                        *table.lock().unwrap() = TranspositionTable::new(megabytes);
+                    }
+                    Err(_) => println!("info string error: Hash must be a number"),
+                }
+            }
+            // No other options and no debug mode.
             ["setoption" | "debug" | "ponderhit", ..] => {}
 
             // Not part of UCI, for use by hand.
@@ -236,15 +255,22 @@ struct Search {
 }
 
 impl Search {
-    fn start(game: &Game, go: Go, received: Instant) -> Search {
+    fn start(
+        game: &Game,
+        go: Go,
+        received: Instant,
+        table: &Arc<Mutex<TranspositionTable>>,
+    ) -> Search {
         let stop = Arc::new(AtomicBool::new(false));
         let infinite = go.infinite;
         let board = game.board.clone();
         let history = game.history.clone();
         let flag = Arc::clone(&stop);
+        let table = Arc::clone(table);
         let thread = thread::spawn(move || {
             let report = |result: &SearchResult| send(&info(result, received.elapsed()));
-            let result = search::deepen(&board, &history, go.limits, &flag, report);
+            let mut tt = table.lock().unwrap();
+            let result = search::deepen(&board, &history, go.limits, &mut tt, &flag, report);
             // park() may also return for no reason, so check each time.
             while infinite && !flag.load(Ordering::Relaxed) {
                 thread::park();

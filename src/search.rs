@@ -36,6 +36,12 @@
 //! after fifty moves each without a capture or pawn move. The search has
 //! to know, or it would happily repeat moves while a queen up. So it keeps
 //! the keys of all the positions leading to the one it's looking at.
+//!
+//! Transposition table: results are remembered by position (see `tt`).
+//! If one comes up again and was searched at least as deep as needed now,
+//! the stored score is the answer. If not, the best move from last time
+//! is tried first. The table is kept between moves, so most of what was
+//! found while thinking about the last move is still there.
 
 use std::sync::atomic::{self, AtomicBool};
 use std::time::Duration;
@@ -44,6 +50,7 @@ use crate::board::Board;
 use crate::eval::{PIECE_VALUES, evaluate};
 use crate::moves::{MAX_MOVES, Move};
 use crate::time::TimeBudget;
+use crate::tt::{Bound, Entry, TranspositionTable};
 use crate::types::{Color, PieceKind};
 
 /// Score for being checkmated right now. Mates further away are scored
@@ -56,7 +63,7 @@ const INFINITY: i32 = 32_000;
 
 /// Any score this far from zero must be a mate (no position is worth
 /// that much material).
-const MATE_THRESHOLD: i32 = MATE - 1_000;
+pub(crate) const MATE_THRESHOLD: i32 = MATE - 1_000;
 
 /// Deepest ply the killer table has room for. The main search never gets
 /// near it, but it keeps the indexing safe.
@@ -64,6 +71,10 @@ const MAX_PLY: usize = 128;
 
 /// Deepest iteration. Only positions with almost no moves get this far.
 pub const MAX_DEPTH: u32 = 64;
+
+/// The table doesn't know how close the fifty-move rule is, so from this
+/// halfmove clock on its scores are not trusted.
+const TT_MAX_CLOCK: u32 = 80;
 
 /// How often to look at the clock, in nodes (a power of two). About half
 /// a millisecond apart, and too rare to slow the search down.
@@ -99,6 +110,7 @@ impl Limits {
 struct SearchState<'a> {
     nodes: u64,
     ordering: Ordering,
+    tt: &'a mut TranspositionTable,
     limits: Limits,
     /// Set from another thread to end the search early.
     stop: &'a AtomicBool,
@@ -117,13 +129,20 @@ static NEVER: AtomicBool = AtomicBool::new(false);
 impl<'a> SearchState<'a> {
     /// `history` holds the keys of the game's earlier positions, without
     /// the one being searched.
-    fn new(board: &Board, history: &[u64], limits: Limits, stop: &'a AtomicBool) -> SearchState<'a> {
+    fn new(
+        board: &Board,
+        history: &[u64],
+        limits: Limits,
+        tt: &'a mut TranspositionTable,
+        stop: &'a AtomicBool,
+    ) -> SearchState<'a> {
         let mut keys = Vec::with_capacity(history.len() + MAX_PLY);
         keys.extend_from_slice(history);
         keys.push(board.hash());
         SearchState {
             nodes: 0,
             ordering: Ordering::new(),
+            tt,
             limits,
             stop,
             stopped: false,
@@ -190,38 +209,50 @@ fn fifty_moves(board: &Board) -> bool {
 
 /// Best move at exactly `depth` plies, however long it takes.
 pub fn search(board: &Board, depth: u32) -> SearchResult {
-    deepen(board, &[], Limits::depth(depth), &NEVER, |_| {})
+    let mut tt = TranspositionTable::new(1);
+    deepen(board, &[], Limits::depth(depth), &mut tt, &NEVER, |_| {})
 }
 
 /// Best move that can be found within `budget`, looking at most
 /// `max_depth` plies ahead.
 pub fn search_timed(board: &Board, max_depth: u32, budget: TimeBudget) -> SearchResult {
     let limits = Limits { budget: Some(budget), ..Limits::depth(max_depth) };
-    deepen(board, &[], limits, &NEVER, |_| {})
+    let mut tt = TranspositionTable::new(1);
+    deepen(board, &[], limits, &mut tt, &NEVER, |_| {})
 }
 
 /// Searches depth 1, 2, 3... and returns the result of the last depth
 /// that was finished.
 ///
 /// `history` holds the keys of the positions played before this one, to
-/// recognise repetitions. Setting `stop` ends the search within a
-/// fraction of a millisecond. `report` is called after every depth.
+/// recognise repetitions. `tt` is what earlier searches found, or an
+/// empty table. Setting `stop` ends the search within a fraction of a
+/// millisecond. `report` is called after every depth.
 pub fn deepen(
     board: &Board,
     history: &[u64],
     limits: Limits,
+    tt: &mut TranspositionTable,
     stop: &AtomicBool,
     mut report: impl FnMut(&SearchResult),
 ) -> SearchResult {
-    let mut state = SearchState::new(board, history, limits, stop);
     let moves = board.legal_moves();
     if moves.is_empty() {
         return no_moves(board);
     }
+    tt.new_search();
+    let mut state = SearchState::new(board, history, limits, tt, stop);
 
-    // If not even depth 1 gets anywhere, any legal move beats losing on
-    // time.
-    let mut best = RootBest { index: 0, score: 0 };
+    // The search for the last move usually has a good guess already. If
+    // not even depth 1 gets anywhere, that or any other legal move beats
+    // losing on time.
+    let index = state
+        .tt
+        .get(board.hash(), 0)
+        .and_then(|entry| entry.best_move)
+        .and_then(|mv| moves.iter().position(|&m| m == mv))
+        .unwrap_or(0);
+    let mut best = RootBest { index, score: 0 };
     let mut finished = 0;
     let mut depth_start = Duration::ZERO;
     let mut previous = Duration::ZERO;
@@ -247,8 +278,9 @@ pub fn deepen(
         });
 
         // A forced mate won't get any faster by looking deeper: all the
-        // shorter ones have been ruled out already.
-        if mate_in(best.score).is_some() {
+        // shorter ones have been ruled out already. That is, unless the
+        // mate came from the table and is longer than this depth.
+        if mate_in(best.score).is_some() && MATE - best.score.abs() <= depth as i32 {
             break;
         }
         if let Some(budget) = &limits.budget {
@@ -332,7 +364,9 @@ pub fn search_negamax(board: &Board, depth: u32) -> SearchResult {
     if moves.is_empty() {
         return no_moves(board);
     }
-    let mut state = SearchState::new(board, &[], Limits::depth(depth), &NEVER);
+    // Has to be there, but isn't used.
+    let mut tt = TranspositionTable::new(1);
+    let mut state = SearchState::new(board, &[], Limits::depth(depth), &mut tt, &NEVER);
     state.nodes += 1;
     let depth = depth.max(1);
     let mut best = RootBest { index: 0, score: -INFINITY };
@@ -404,6 +438,23 @@ fn alpha_beta(
     if state.repeats(board, ply) {
         return 0.clamp(alpha, beta);
     }
+
+    // Ask the table only after the repetition check, because it doesn't
+    // know how the position was reached. For the same reason its scores
+    // aren't used right after the root: the opponent's reply could repeat
+    // a position of the game, and that has to be looked at.
+    let key = state.keys[state.root + ply as usize];
+    let mut first = None;
+    if let Some(entry) = state.tt.get(key, ply) {
+        if ply > 1
+            && board.halfmove_clock < TT_MAX_CLOCK
+            && let Some(score) = entry.cutoff(depth, alpha, beta)
+        {
+            return score;
+        }
+        first = entry.best_move;
+    }
+
     let mut moves = board.legal_moves();
     if moves.is_empty() {
         return if board.in_check() { -MATE + ply } else { 0 };
@@ -412,15 +463,32 @@ fn alpha_beta(
         return 0.clamp(alpha, beta);
     }
     if depth == 0 {
-        return quiescence(board, alpha, beta, state);
+        let score = quiescence(board, alpha, beta, state);
+        if state.stopped {
+            return 0;
+        }
+        let bound = if score >= beta {
+            Bound::Lower
+        } else if score > alpha {
+            Bound::Exact
+        } else {
+            Bound::Upper
+        };
+        state.tt.put(key, ply, Entry { best_move: None, score, depth, bound });
+        return score;
     }
 
     let ply_index = (ply as usize).min(MAX_PLY - 1);
     let mut scores = [0; MAX_MOVES];
     for (i, &mv) in moves.iter().enumerate() {
-        scores[i] = state.ordering.order_score(board, mv, ply_index);
+        scores[i] = if first == Some(mv) {
+            TABLE_MOVE
+        } else {
+            state.ordering.order_score(board, mv, ply_index)
+        };
     }
 
+    let mut best_move = None;
     for i in 0..moves.len() {
         let mv = pick_best(&mut moves, &mut scores, i);
         let mut next = board.clone();
@@ -441,12 +509,17 @@ fn alpha_beta(
                     .ordering
                     .record_cutoff(board.side_to_move, mv, ply_index, depth);
             }
+            let entry = Entry { best_move: Some(mv), score: beta, depth, bound: Bound::Lower };
+            state.tt.put(key, ply, entry);
             return beta;
         }
         if score > alpha {
             alpha = score;
+            best_move = Some(mv);
         }
     }
+    let bound = if best_move.is_some() { Bound::Exact } else { Bound::Upper };
+    state.tt.put(key, ply, Entry { best_move, score: alpha, depth, bound });
     alpha
 }
 
@@ -527,9 +600,10 @@ fn is_quiet(mv: Move) -> bool {
     !mv.is_capture() && mv.promoted_to().is_none()
 }
 
-// Ordering scores, highest tried first. The bands don't overlap, so
-// every capture or queen promotion comes before the killers, the killers
-// before the other quiet moves, and underpromotions come last.
+// Ordering scores, highest tried first. The bands don't overlap: first
+// the table's move, then captures and queen promotions, then the killers,
+// then the other quiet moves, and underpromotions last.
+const TABLE_MOVE: i32 = 2_000_000;
 const TACTICAL_BASE: i32 = 1_000_000;
 const KILLER_1: i32 = 900_000;
 const KILLER_2: i32 = 800_000;
@@ -754,14 +828,15 @@ mod tests {
         // White to move, already a pawn up on material, nothing to take:
         // quiescence is just the evaluation.
         let quiet = Board::from_fen("4k3/8/8/8/8/8/4P3/4K3 w - - 0 1").unwrap();
-        let mut state = SearchState::new(&quiet, &[], Limits::depth(1), &NEVER);
+        let mut tt = TranspositionTable::new(1);
+        let mut state = SearchState::new(&quiet, &[], Limits::depth(1), &mut tt, &NEVER);
         assert_eq!(quiescence(&quiet, -INFINITY, INFINITY, &mut state), evaluate(&quiet));
         assert_eq!(state.nodes, 1);
         // Black just played ...Rxd4 and White can take back with the
         // pawn on c3, so the position is worth a rook to White, not
         // what the static evaluation says.
         let b = Board::from_fen("4k3/8/8/8/3r4/2P5/8/4K3 w - - 0 1").unwrap();
-        let mut state = SearchState::new(&b, &[], Limits::depth(1), &NEVER);
+        let mut state = SearchState::new(&b, &[], Limits::depth(1), &mut tt, &NEVER);
         let q = quiescence(&b, -INFINITY, INFINITY, &mut state);
         assert!(q > evaluate(&b) + 400, "{q} vs {}", evaluate(&b));
     }
@@ -803,7 +878,8 @@ mod tests {
 
     fn is_repetition(fen: &str, moves: &str, root_ply: usize) -> bool {
         let (board, keys) = play(fen, moves);
-        let mut state = SearchState::new(&board, &[], Limits::depth(1), &NEVER);
+        let mut tt = TranspositionTable::new(1);
+        let mut state = SearchState::new(&board, &[], Limits::depth(1), &mut tt, &NEVER);
         state.root = root_ply;
         let ply = (keys.len() - root_ply) as i32;
         state.keys = keys;
@@ -830,8 +906,10 @@ mod tests {
         // the position with the king on h1 up twice.
         let fen = "6k1/5ppp/8/8/8/8/R4PPP/6K1 w - - 0 1";
         let (board, keys) = play(fen, "g1h1 g8h8 h1g1 h8g8 g1h1 g8h8 h1g1 h8g8");
+        // One table for all, the way it is in a game.
+        let mut tt = TranspositionTable::new(1);
         for depth in 1..=4 {
-            let r = deepen(&board, &keys, Limits::depth(depth), &NEVER, |_| {});
+            let r = deepen(&board, &keys, Limits::depth(depth), &mut tt, &NEVER, |_| {});
             assert_ne!(r.best_move.unwrap().to_string(), "g1h1", "depth {depth}");
             assert!(r.score > 300, "depth {depth}: {}", r.score);
         }
@@ -843,7 +921,8 @@ mod tests {
         // third time.
         let fen = "6k1/5ppp/8/8/8/8/R4PPP/6K1 w - - 0 1";
         let (board, keys) = play(fen, "g1h1 g8h8 h1g1 h8g8 g1h1 g8h8 h1g1 h8g8 g1h1");
-        let r = deepen(&board, &keys, Limits::depth(1), &NEVER, |_| {});
+        let mut tt = TranspositionTable::new(1);
+        let r = deepen(&board, &keys, Limits::depth(1), &mut tt, &NEVER, |_| {});
         assert_eq!((r.best_move.unwrap().to_string().as_str(), r.score), ("g8h8", 0));
     }
 
@@ -860,15 +939,42 @@ mod tests {
     }
 
     #[test]
+    fn table_saves_work() {
+        // King and pawn endings are full of transpositions.
+        let b = Board::from_fen("8/k7/3p4/p2P1p2/P2P1P2/8/8/K7 w - - 0 1").unwrap();
+        let mut tt = TranspositionTable::new(1);
+        let first = deepen(&b, &[], Limits::depth(8), &mut tt, &NEVER, |_| {});
+        let again = deepen(&b, &[], Limits::depth(8), &mut tt, &NEVER, |_| {});
+        assert_eq!(first.score, again.score);
+        assert!(again.nodes * 5 < first.nodes, "{} then {}", first.nodes, again.nodes);
+    }
+
+    #[test]
+    fn mates_in_time_with_a_kept_table() {
+        // King and rook against king, both sides played with one table.
+        let mut board = Board::from_fen("8/8/8/4k3/8/8/8/K6R w - - 0 1").unwrap();
+        let mut tt = TranspositionTable::new(1);
+        let mut keys = Vec::new();
+        for _ in 0..100 {
+            let r = deepen(&board, &keys, Limits::depth(8), &mut tt, &NEVER, |_| {});
+            let Some(mv) = r.best_move else { break };
+            keys.push(board.hash());
+            board.make_move(mv);
+        }
+        assert!(board.legal_moves().is_empty() && board.in_check(), "{}", board.to_fen());
+    }
+
+    #[test]
     fn stops_when_told_to() {
         let stop = AtomicBool::new(true);
         let b = Board::startpos();
-        let r = deepen(&b, &[], Limits::depth(MAX_DEPTH), &stop, |_| {});
+        let mut tt = TranspositionTable::new(1);
+        let r = deepen(&b, &[], Limits::depth(MAX_DEPTH), &mut tt, &stop, |_| {});
         assert!(b.legal_moves().contains(&r.best_move.unwrap()));
         assert!(r.nodes <= CLOCK_INTERVAL);
 
         let limits = Limits { nodes: Some(1_000), ..Limits::depth(MAX_DEPTH) };
-        let r = deepen(&b, &[], limits, &NEVER, |_| {});
+        let r = deepen(&b, &[], limits, &mut tt, &NEVER, |_| {});
         assert!(r.nodes <= 1_000, "{}", r.nodes);
     }
 
