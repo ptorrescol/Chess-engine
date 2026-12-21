@@ -57,6 +57,13 @@
 //! point wide, which prunes more than one that works out the exact
 //! score. When the answer is "better after all", the move is searched
 //! again with the full window. The result is the same either way.
+//!
+//! Late move reductions: a quiet move far down the list is probably not
+//! the best one, so it is first searched less deeply than the rest. If it
+//! beats alpha anyway, the guess was wrong and it gets the full depth
+//! after all. This is a gamble like null-move pruning: a move that only
+//! turns out well a few moves later can be missed. But the time saved
+//! lets the whole search go deeper.
 
 use std::sync::atomic::{self, AtomicBool};
 use std::time::Duration;
@@ -97,6 +104,12 @@ const NULL_MOVE_MIN_DEPTH: u32 = 3;
 
 /// How much shallower than a real move a pass is searched.
 const NULL_MOVE_REDUCTION: u32 = 2;
+
+/// Late move reductions start this many plies above the leaves.
+const LMR_MIN_DEPTH: u32 = 3;
+
+/// How many moves of a position always get the full depth.
+const LMR_FULL_MOVES: usize = 3;
 
 /// How often to look at the clock, in nodes (a power of two). About half
 /// a millisecond apart, and too rare to slow the search down.
@@ -512,6 +525,8 @@ fn alpha_beta(
         return score;
     }
 
+    let in_check = board.in_check();
+
     // Null move, see the top of the file. Not worth a try unless the
     // position already looks good enough. When the fifty-move rule is
     // close a pass would hide it, since it resets the clock.
@@ -519,7 +534,7 @@ fn alpha_beta(
         && depth >= NULL_MOVE_MIN_DEPTH
         && board.halfmove_clock < TT_MAX_CLOCK
         && board.has_pieces(board.side_to_move)
-        && !board.in_check()
+        && !in_check
         && evaluate(board) >= beta
     {
         let mut next = board.clone();
@@ -556,8 +571,22 @@ fn alpha_beta(
         // The child's window is ours flipped round: what is good for us
         // is bad for them. After the first move, start by asking only
         // whether this one beats alpha.
+        let mut full_depth = i > 0;
         let mut score = alpha;
-        if i > 0 {
+        // Moves that give check or get out of it are too forcing to
+        // look at less closely, and killers have proved themselves.
+        if depth >= LMR_MIN_DEPTH
+            && i >= LMR_FULL_MOVES
+            && is_quiet(mv)
+            && scores[i] < KILLER_2
+            && !in_check
+            && !next.in_check()
+        {
+            let reduced = (depth - 1).saturating_sub(late_move_reduction(depth, i)).max(1);
+            score = -alpha_beta(&next, reduced, -alpha - 1, -alpha, ply + 1, true, state);
+            full_depth = score > alpha && !state.stopped;
+        }
+        if full_depth {
             score = -alpha_beta(&next, depth - 1, -alpha - 1, -alpha, ply + 1, true, state);
         }
         // It does, but by how much? If the window was one point wide to
@@ -590,6 +619,12 @@ fn alpha_beta(
     let bound = if best_move.is_some() { Bound::Exact } else { Bound::Upper };
     state.tt.put(key, ply, Entry { best_move, score: alpha, depth, bound });
     alpha
+}
+
+/// How many plies less a late quiet move is searched. The later the move
+/// and the more depth there is to save, the bigger the cut.
+fn late_move_reduction(depth: u32, move_index: usize) -> u32 {
+    1 + (depth >= 6) as u32 + (move_index >= 10) as u32
 }
 
 /// Searches captures only, until the position is quiet. Same window
@@ -938,25 +973,27 @@ mod tests {
     #[test]
     fn no_passing_in_pawn_endings() {
         // Black has to give way to the white king and would love to pass.
-        // A search that thinks it can gets the score wrong.
+        // A search that thinks it can gets the score wrong. Late move
+        // reductions need one ply more than negamax to see it, and depth
+        // 6 is enough for both.
         let fens = [
             "8/8/4p3/4P3/5K2/8/8/2k5 b - - 0 1",
             "8/2p5/2P5/5K2/8/6k1/8/8 b - - 0 1",
         ];
         for fen in fens {
             let b = Board::from_fen(fen).unwrap();
-            assert_eq!(search(&b, 5).score, search_negamax(&b, 5).score, "{fen}");
+            assert_eq!(search(&b, 6).score, search_negamax(&b, 6).score, "{fen}");
         }
     }
 
     #[test]
-    fn passing_cuts_nodes() {
-        // Depth 6 takes about 355 thousand nodes without null moves and
-        // about 100 thousand with them.
+    fn passing_and_reducing_cut_nodes() {
+        // Depth 6 takes about 56 thousand nodes. Without null moves it's
+        // about 114 thousand, without late move reductions about 96.
         let b = Board::from_fen("r2q1rk1/pp2bppp/2n1bn2/3p4/3N4/2N1B3/PPP1BPPP/R2Q1RK1 w - - 0 1")
             .unwrap();
         let r = search(&b, 6);
-        assert!(r.nodes < 200_000, "{}", r.nodes);
+        assert!(r.nodes < 80_000, "{}", r.nodes);
     }
 
     /// Plays `moves` from `fen`; returns the final position and the keys
