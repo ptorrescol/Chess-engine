@@ -224,12 +224,13 @@ pub fn deepen(
     let mut best = RootBest { index: 0, score: 0 };
     let mut finished = 0;
     let mut depth_start = Duration::ZERO;
+    let mut previous = Duration::ZERO;
     for depth in 1..=limits.depth.clamp(1, MAX_DEPTH) {
         let found = search_root(board, &moves, best.index, depth, &mut state);
         if state.stopped {
-            // The unfinished depth is thrown away, unless it's the only
-            // one there is.
-            if let (0, Some(found)) = (finished, found) {
+            // The best move of the last depth is tried first, so anything
+            // found in an unfinished one is at least as good.
+            if let Some(found) = found {
                 best = found;
             }
             break;
@@ -253,10 +254,12 @@ pub fn deepen(
         if let Some(budget) = &limits.budget {
             // With only one legal move there is nothing to think about.
             let now = budget.elapsed();
-            if moves.len() == 1 || !budget.allows_next_depth(now.saturating_sub(depth_start)) {
+            let last = now.saturating_sub(depth_start);
+            if moves.len() == 1 || !budget.allows_next_depth(last, previous) {
                 break;
             }
             depth_start = now;
+            previous = last;
         }
     }
     SearchResult {

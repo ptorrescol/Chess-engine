@@ -39,8 +39,8 @@ impl TimeBudget {
     }
 
     /// A share of the time left on our clock plus most of the increment.
-    /// A slow depth may take up to three times that, but never more than
-    /// half the clock.
+    /// A slow depth may take up to twice that, but never more than half
+    /// the clock.
     ///
     /// `moves_to_go` is how many moves are left until the clock gets more
     /// time, in controls like 40 moves in 5 minutes. Time saved carries
@@ -57,7 +57,7 @@ impl TimeBudget {
         let usable = left.saturating_sub(RESERVE);
         let moves = moves_to_go.unwrap_or(MOVES_TO_GO).clamp(1, MOVES_TO_GO);
         let target = usable / moves + increment * 3 / 4;
-        let hard = (target * 3)
+        let hard = (target * 2)
             .min((usable + increment) / 2)
             .min(without_overhead(left) / 2);
         TimeBudget { start, soft: target.min(hard), hard }
@@ -72,8 +72,9 @@ impl TimeBudget {
         self.elapsed() >= self.hard
     }
 
-    /// Whether to start another depth, given how long the last one took.
-    pub fn allows_next_depth(&self, last_depth: Duration) -> bool {
+    /// Whether to start another depth, given how long the last one took
+    /// and the one before that.
+    pub fn allows_next_depth(&self, last: Duration, previous: Duration) -> bool {
         let elapsed = self.elapsed();
         if elapsed >= self.soft {
             return false;
@@ -82,9 +83,15 @@ impl TimeBudget {
         if self.soft == self.hard {
             return true;
         }
-        // The next depth nearly always takes at least twice as long as
-        // the last. If even that doesn't fit, save the time for later.
-        elapsed + last_depth * 2 < self.hard
+        // Expect the next depth to grow as much as the last one did, and
+        // at least twice. If that doesn't fit, save the time for later.
+        let growth = if previous.is_zero() {
+            2.0
+        } else {
+            (last.as_secs_f64() / previous.as_secs_f64()).max(2.0)
+        };
+        let next = last.as_secs_f64() * growth;
+        elapsed.as_secs_f64() + next < self.hard.as_secs_f64()
     }
 }
 
@@ -114,7 +121,7 @@ mod tests {
     fn clock_share() {
         let b = TimeBudget::from_clock(Instant::now(), ms(3_100), ms(0), None);
         assert_eq!(b.soft, ms(100));
-        assert_eq!(b.hard, ms(300));
+        assert_eq!(b.hard, ms(200));
         let b = TimeBudget::from_clock(Instant::now(), ms(3_100), ms(100), None);
         assert_eq!(b.soft, ms(175));
     }
@@ -159,11 +166,17 @@ mod tests {
     #[test]
     fn stops_between_depths() {
         let b = TimeBudget::from_clock(Instant::now(), ms(600_000), ms(0), None);
-        assert!(b.allows_next_depth(ms(10)));
-        // The hard limit is a minute, so a 40 second depth is the last.
-        assert!(!b.allows_next_depth(ms(40_000)));
+        // The hard limit is 40 seconds.
+        assert!(b.allows_next_depth(ms(10), ms(2)));
+        assert!(b.allows_next_depth(ms(10_000), ms(5_000)));
+        // Growing five times again would take 50 seconds.
+        assert!(!b.allows_next_depth(ms(10_000), ms(2_000)));
+        // With only one depth done there is no growth to go by yet.
+        assert!(b.allows_next_depth(ms(10), ms(0)));
+        // Always expect it to double, even if the last one was quick.
+        assert!(!b.allows_next_depth(ms(25_000), ms(25_000)));
         let empty = TimeBudget::from_clock(Instant::now(), ms(0), ms(0), None);
-        assert!(!empty.allows_next_depth(ms(0)));
+        assert!(!empty.allows_next_depth(ms(0), ms(0)));
         assert!(empty.out_of_time());
     }
 }
