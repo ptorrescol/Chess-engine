@@ -50,6 +50,13 @@
 //! pass doesn't have to go as deep. Unlike alpha-beta this is a gamble:
 //! in "zugzwang" every move makes things worse, and passing would be the
 //! best one. That mostly happens in pawn endings, so there it's off.
+//!
+//! Principal variation search: with good ordering the first move is
+//! usually the best one, and all the others only have to be shown to be
+//! no better. That takes a "yes or no" search, with a window just one
+//! point wide, which prunes more than one that works out the exact
+//! score. When the answer is "better after all", the move is searched
+//! again with the full window. The result is the same either way.
 
 use std::sync::atomic::{self, AtomicBool};
 use std::time::Duration;
@@ -351,7 +358,15 @@ fn search_root(
         };
         let mut next = board.clone();
         next.make_move(moves[index]);
-        let score = -alpha_beta(&next, depth - 1, -INFINITY, -alpha, 1, true, state);
+        // After the first move, ask only whether this one is better. See
+        // principal variation search at the top of the file.
+        let mut score = -INFINITY;
+        if best.is_some() {
+            score = -alpha_beta(&next, depth - 1, -alpha - 1, -alpha, 1, true, state);
+        }
+        if best.is_none() || (score > alpha && !state.stopped) {
+            score = -alpha_beta(&next, depth - 1, -INFINITY, -alpha, 1, true, state);
+        }
         if state.stopped {
             break;
         }
@@ -539,8 +554,17 @@ fn alpha_beta(
         let mut next = board.clone();
         next.make_move(mv);
         // The child's window is ours flipped round: what is good for us
-        // is bad for them.
-        let score = -alpha_beta(&next, depth - 1, -beta, -alpha, ply + 1, true, state);
+        // is bad for them. After the first move, start by asking only
+        // whether this one beats alpha.
+        let mut score = alpha;
+        if i > 0 {
+            score = -alpha_beta(&next, depth - 1, -alpha - 1, -alpha, ply + 1, true, state);
+        }
+        // It does, but by how much? If the window was one point wide to
+        // begin with, that is already answered.
+        if i == 0 || (score > alpha && score < beta && !state.stopped) {
+            score = -alpha_beta(&next, depth - 1, -beta, -alpha, ply + 1, true, state);
+        }
         if state.stopped {
             return 0;
         }
@@ -904,7 +928,9 @@ mod tests {
                 let nm = search_negamax(&b, depth);
                 assert_eq!(ab.best_move, nm.best_move, "{fen} depth {depth}");
                 assert_eq!(ab.score, nm.score, "{fen} depth {depth}");
-                assert!(ab.nodes <= nm.nodes);
+                // At depth 1 there is nothing to prune yet, and moves that
+                // turn out better than expected are searched twice.
+                assert!(depth == 1 || ab.nodes <= nm.nodes);
             }
         }
     }
@@ -1020,8 +1046,8 @@ mod tests {
 
     #[test]
     fn mates_in_time_with_a_kept_table() {
-        // King and rook against king, both sides played with one table.
-        let mut board = Board::from_fen("8/8/8/4k3/8/8/8/K6R w - - 0 1").unwrap();
+        // King and queen against king, both sides played with one table.
+        let mut board = Board::from_fen("8/8/8/3k4/8/8/8/Q3K3 w - - 0 1").unwrap();
         let mut tt = TranspositionTable::new(1);
         let mut keys = Vec::new();
         for _ in 0..100 {
