@@ -31,7 +31,13 @@
 //! before, so repeating the shallow ones costs little. In return there is
 //! always a finished move ready to play, and the best move of one depth
 //! is a very good first guess for the next.
+//!
+//! Draws: a game is drawn when a position comes up for the third time, or
+//! after fifty moves each without a capture or pawn move. The search has
+//! to know, or it would happily repeat moves while a queen up. So it keeps
+//! the keys of all the positions leading to the one it's looking at.
 
+use std::sync::atomic::{self, AtomicBool};
 use std::time::Duration;
 
 use crate::board::Board;
@@ -75,23 +81,54 @@ pub struct SearchResult {
     pub nodes: u64,
 }
 
-/// What one search keeps track of while it runs.
-struct SearchState {
-    nodes: u64,
-    ordering: Ordering,
-    budget: Option<TimeBudget>,
-    /// Set when time runs out. From then on every score is meaningless
-    /// and all the calls just return.
-    stopped: bool,
+/// When a search has to stop. Whatever comes first counts.
+#[derive(Debug, Clone, Copy)]
+pub struct Limits {
+    pub depth: u32,
+    pub nodes: Option<u64>,
+    pub budget: Option<TimeBudget>,
 }
 
-impl SearchState {
-    fn new(budget: Option<TimeBudget>) -> SearchState {
+impl Limits {
+    pub fn depth(depth: u32) -> Limits {
+        Limits { depth, nodes: None, budget: None }
+    }
+}
+
+/// What one search keeps track of while it runs.
+struct SearchState<'a> {
+    nodes: u64,
+    ordering: Ordering,
+    limits: Limits,
+    /// Set from another thread to end the search early.
+    stop: &'a AtomicBool,
+    /// Set when the search has to end. From then on every score is
+    /// meaningless and all the calls just return.
+    stopped: bool,
+    /// Keys of the positions of the game, then of the line being
+    /// searched. The root is at index `root`.
+    keys: Vec<u64>,
+    root: usize,
+}
+
+/// For searches that nobody is going to interrupt.
+static NEVER: AtomicBool = AtomicBool::new(false);
+
+impl<'a> SearchState<'a> {
+    /// `history` holds the keys of the game's earlier positions, without
+    /// the one being searched.
+    fn new(board: &Board, history: &[u64], limits: Limits, stop: &'a AtomicBool) -> SearchState<'a> {
+        let mut keys = Vec::with_capacity(history.len() + MAX_PLY);
+        keys.extend_from_slice(history);
+        keys.push(board.hash());
         SearchState {
             nodes: 0,
             ordering: Ordering::new(),
-            budget,
+            limits,
+            stop,
             stopped: false,
+            keys,
+            root: history.len(),
         }
     }
 
@@ -99,28 +136,84 @@ impl SearchState {
     /// if the search has to stop.
     fn visit(&mut self) -> bool {
         self.nodes += 1;
-        if self.nodes.is_multiple_of(CLOCK_INTERVAL) && self.budget.is_some_and(|b| b.out_of_time()) {
+        if self.nodes.is_multiple_of(CLOCK_INTERVAL)
+            && (self.stop.load(atomic::Ordering::Relaxed)
+                || self.limits.budget.is_some_and(|b| b.out_of_time()))
+        {
+            self.stopped = true;
+        }
+        if self.limits.nodes.is_some_and(|max| self.nodes >= max) {
             self.stopped = true;
         }
         self.stopped
     }
+
+    /// Notes down the position reached at `ply` and returns true if it
+    /// is a draw by repetition.
+    ///
+    /// The rule asks for three times, but if a position comes back
+    /// within the line being searched, twice is enough: whoever wanted
+    /// to repeat can do so again. Positions from before that, which were
+    /// really played, need the full three.
+    fn repeats(&mut self, board: &Board, ply: i32) -> bool {
+        let index = self.root + ply as usize;
+        let key = board.hash();
+        self.keys.truncate(index);
+        self.keys.push(key);
+
+        // Nothing from before the last capture or pawn move can return,
+        // and only every second position has the same side to move. It
+        // takes at least four plies to get back.
+        let oldest = index.saturating_sub(board.halfmove_clock as usize);
+        let mut before_root = 0;
+        for i in (oldest..(index + 1).saturating_sub(4)).rev() {
+            if !(index - i).is_multiple_of(2) || self.keys[i] != key {
+                continue;
+            }
+            if i > self.root {
+                return true;
+            }
+            before_root += 1;
+            if before_root == 2 {
+                return true;
+            }
+        }
+        false
+    }
+}
+
+/// Fifty moves by each side without a capture or pawn move. Checkmate on
+/// the last of them still wins, so check for that first.
+fn fifty_moves(board: &Board) -> bool {
+    board.halfmove_clock >= 100
 }
 
 /// Best move at exactly `depth` plies, however long it takes.
 pub fn search(board: &Board, depth: u32) -> SearchResult {
-    deepen(board, depth, None)
+    deepen(board, &[], Limits::depth(depth), &NEVER, |_| {})
 }
 
 /// Best move that can be found within `budget`, looking at most
 /// `max_depth` plies ahead.
 pub fn search_timed(board: &Board, max_depth: u32, budget: TimeBudget) -> SearchResult {
-    deepen(board, max_depth, Some(budget))
+    let limits = Limits { budget: Some(budget), ..Limits::depth(max_depth) };
+    deepen(board, &[], limits, &NEVER, |_| {})
 }
 
 /// Searches depth 1, 2, 3... and returns the result of the last depth
 /// that was finished.
-fn deepen(board: &Board, max_depth: u32, budget: Option<TimeBudget>) -> SearchResult {
-    let mut state = SearchState::new(budget);
+///
+/// `history` holds the keys of the positions played before this one, to
+/// recognise repetitions. Setting `stop` ends the search within a
+/// fraction of a millisecond. `report` is called after every depth.
+pub fn deepen(
+    board: &Board,
+    history: &[u64],
+    limits: Limits,
+    stop: &AtomicBool,
+    mut report: impl FnMut(&SearchResult),
+) -> SearchResult {
+    let mut state = SearchState::new(board, history, limits, stop);
     let moves = board.legal_moves();
     if moves.is_empty() {
         return no_moves(board);
@@ -131,7 +224,7 @@ fn deepen(board: &Board, max_depth: u32, budget: Option<TimeBudget>) -> SearchRe
     let mut best = RootBest { index: 0, score: 0 };
     let mut finished = 0;
     let mut depth_start = Duration::ZERO;
-    for depth in 1..=max_depth.clamp(1, MAX_DEPTH) {
+    for depth in 1..=limits.depth.clamp(1, MAX_DEPTH) {
         let found = search_root(board, &moves, best.index, depth, &mut state);
         if state.stopped {
             // The unfinished depth is thrown away, unless it's the only
@@ -145,13 +238,19 @@ fn deepen(board: &Board, max_depth: u32, budget: Option<TimeBudget>) -> SearchRe
             best = found;
         }
         finished = depth;
+        report(&SearchResult {
+            best_move: Some(moves[best.index]),
+            score: best.score,
+            depth,
+            nodes: state.nodes,
+        });
 
         // A forced mate won't get any faster by looking deeper: all the
         // shorter ones have been ruled out already.
         if mate_in(best.score).is_some() {
             break;
         }
-        if let Some(budget) = &state.budget {
+        if let Some(budget) = &limits.budget {
             // With only one legal move there is nothing to think about.
             let now = budget.elapsed();
             if moves.len() == 1 || !budget.allows_next_depth(now.saturating_sub(depth_start)) {
@@ -230,7 +329,7 @@ pub fn search_negamax(board: &Board, depth: u32) -> SearchResult {
     if moves.is_empty() {
         return no_moves(board);
     }
-    let mut state = SearchState::new(None);
+    let mut state = SearchState::new(board, &[], Limits::depth(depth), &NEVER);
     state.nodes += 1;
     let depth = depth.max(1);
     let mut best = RootBest { index: 0, score: -INFINITY };
@@ -255,11 +354,17 @@ pub fn search_negamax(board: &Board, depth: u32) -> SearchResult {
 /// score nearer mates higher.
 fn negamax(board: &Board, depth: u32, ply: i32, state: &mut SearchState) -> i32 {
     state.nodes += 1;
+    if state.repeats(board, ply) {
+        return 0;
+    }
     // Check for mate and stalemate before stopping at depth 0, so that a
     // mate on the last move searched is still seen as a mate.
     let moves = board.legal_moves();
     if moves.is_empty() {
         return if board.in_check() { -MATE + ply } else { 0 };
+    }
+    if fifty_moves(board) {
+        return 0;
     }
     if depth == 0 {
         // Same capture search as alpha-beta uses, with a window that
@@ -292,9 +397,16 @@ fn alpha_beta(
     if state.visit() {
         return 0;
     }
+    // A draw score has to respect the window like any other.
+    if state.repeats(board, ply) {
+        return 0.clamp(alpha, beta);
+    }
     let mut moves = board.legal_moves();
     if moves.is_empty() {
         return if board.in_check() { -MATE + ply } else { 0 };
+    }
+    if fifty_moves(board) {
+        return 0.clamp(alpha, beta);
     }
     if depth == 0 {
         return quiescence(board, alpha, beta, state);
@@ -639,14 +751,14 @@ mod tests {
         // White to move, already a pawn up on material, nothing to take:
         // quiescence is just the evaluation.
         let quiet = Board::from_fen("4k3/8/8/8/8/8/4P3/4K3 w - - 0 1").unwrap();
-        let mut state = SearchState::new(None);
+        let mut state = SearchState::new(&quiet, &[], Limits::depth(1), &NEVER);
         assert_eq!(quiescence(&quiet, -INFINITY, INFINITY, &mut state), evaluate(&quiet));
         assert_eq!(state.nodes, 1);
         // Black just played ...Rxd4 and White can take back with the
         // pawn on c3, so the position is worth a rook to White, not
         // what the static evaluation says.
         let b = Board::from_fen("4k3/8/8/8/3r4/2P5/8/4K3 w - - 0 1").unwrap();
-        let mut state = SearchState::new(None);
+        let mut state = SearchState::new(&b, &[], Limits::depth(1), &NEVER);
         let q = quiescence(&b, -INFINITY, INFINITY, &mut state);
         assert!(q > evaluate(&b) + 400, "{q} vs {}", evaluate(&b));
     }
@@ -672,6 +784,89 @@ mod tests {
                 assert!(ab.nodes <= nm.nodes);
             }
         }
+    }
+
+    /// Plays `moves` from `fen`; returns the final position and the keys
+    /// of the ones before it.
+    fn play(fen: &str, moves: &str) -> (Board, Vec<u64>) {
+        let mut board = Board::from_fen(fen).unwrap();
+        let mut keys = Vec::new();
+        for text in moves.split_whitespace() {
+            keys.push(board.hash());
+            board.make_move(board.parse_move(text).unwrap());
+        }
+        (board, keys)
+    }
+
+    fn is_repetition(fen: &str, moves: &str, root_ply: usize) -> bool {
+        let (board, keys) = play(fen, moves);
+        let mut state = SearchState::new(&board, &[], Limits::depth(1), &NEVER);
+        state.root = root_ply;
+        let ply = (keys.len() - root_ply) as i32;
+        state.keys = keys;
+        state.repeats(&board, ply)
+    }
+
+    #[test]
+    fn repetition_counts() {
+        let start = crate::fen::STARTPOS;
+        let shuffle = "g1f3 g8f6 f3g1 f6g8";
+        // The starting position for the second time, all of it played.
+        assert!(!is_repetition(start, shuffle, 3));
+        // For the third time.
+        assert!(is_repetition(start, &format!("{shuffle} {shuffle}"), 7));
+        // Twice, both within the search.
+        assert!(is_repetition(start, "e2e4 g8f6 g1f3 f6g8 f3g1", 0));
+        // A pawn move in between: not the same position.
+        assert!(!is_repetition(start, "g1f3 g8f6 f3g1 e7e6 g1f3 f6g8", 0));
+    }
+
+    #[test]
+    fn winning_side_avoids_the_third_repetition() {
+        // White is a rook up. Kg1-h1 back and forth has already brought
+        // the position with the king on h1 up twice.
+        let fen = "6k1/5ppp/8/8/8/8/R4PPP/6K1 w - - 0 1";
+        let (board, keys) = play(fen, "g1h1 g8h8 h1g1 h8g8 g1h1 g8h8 h1g1 h8g8");
+        for depth in 1..=4 {
+            let r = deepen(&board, &keys, Limits::depth(depth), &NEVER, |_| {});
+            assert_ne!(r.best_move.unwrap().to_string(), "g1h1", "depth {depth}");
+            assert!(r.score > 300, "depth {depth}: {}", r.score);
+        }
+    }
+
+    #[test]
+    fn losing_side_takes_the_repetition() {
+        // Black is a rook down, but Kh8 brings the position up for the
+        // third time.
+        let fen = "6k1/5ppp/8/8/8/8/R4PPP/6K1 w - - 0 1";
+        let (board, keys) = play(fen, "g1h1 g8h8 h1g1 h8g8 g1h1 g8h8 h1g1 h8g8 g1h1");
+        let r = deepen(&board, &keys, Limits::depth(1), &NEVER, |_| {});
+        assert_eq!((r.best_move.unwrap().to_string().as_str(), r.score), ("g8h8", 0));
+    }
+
+    #[test]
+    fn fifty_move_rule() {
+        // Every quiet move ends the game in a draw, except mate.
+        let (_, score) = best("7k/8/8/8/8/8/R7/K7 w - - 99 100", 3);
+        assert_eq!(score, 0);
+        let (mv, score) = best("6k1/5ppp/8/8/8/8/8/R5K1 w - - 99 100", 3);
+        assert_eq!((mv.as_str(), score), ("a1a8", MATE - 1));
+        // Moving the pawn starts the count again.
+        let (mv, score) = best("7k/8/8/8/8/8/R6P/K7 w - - 99 100", 3);
+        assert!(mv.starts_with("h2") && score > 300, "{mv} {score}");
+    }
+
+    #[test]
+    fn stops_when_told_to() {
+        let stop = AtomicBool::new(true);
+        let b = Board::startpos();
+        let r = deepen(&b, &[], Limits::depth(MAX_DEPTH), &stop, |_| {});
+        assert!(b.legal_moves().contains(&r.best_move.unwrap()));
+        assert!(r.nodes <= CLOCK_INTERVAL);
+
+        let limits = Limits { nodes: Some(1_000), ..Limits::depth(MAX_DEPTH) };
+        let r = deepen(&b, &[], limits, &NEVER, |_| {});
+        assert!(r.nodes <= 1_000, "{}", r.nodes);
     }
 
     #[test]

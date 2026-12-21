@@ -5,6 +5,7 @@ use std::fmt;
 
 use crate::bitboard::Bitboard;
 use crate::types::{Color, Piece, PieceKind, Square};
+use crate::zobrist::piece_key;
 
 /// Castling rights as four flags packed into a byte.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
@@ -54,6 +55,8 @@ pub struct Board {
     /// Square-centric copy of the same information, so "what is on e4?"
     /// is a single array lookup instead of a scan over the bitboards.
     mailbox: [Option<Piece>; 64],
+    /// The pieces' part of the position's hash, see `zobrist`.
+    pieces_key: u64,
 
     pub side_to_move: Color,
     pub castling: CastlingRights,
@@ -72,6 +75,7 @@ impl Board {
             pieces: [Bitboard::EMPTY; 6],
             colors: [Bitboard::EMPTY; 2],
             mailbox: [None; 64],
+            pieces_key: 0,
             side_to_move: Color::White,
             castling: CastlingRights::NONE,
             en_passant: None,
@@ -101,6 +105,7 @@ impl Board {
         self.pieces[piece.kind.index()].set(sq);
         self.colors[piece.color.index()].set(sq);
         self.mailbox[sq.index()] = Some(piece);
+        self.pieces_key ^= piece_key(piece, sq);
     }
 
     /// Removes and returns whatever is on the square.
@@ -108,7 +113,12 @@ impl Board {
         let piece = self.mailbox[sq.index()].take()?;
         self.pieces[piece.kind.index()].clear(sq);
         self.colors[piece.color.index()].clear(sq);
+        self.pieces_key ^= piece_key(piece, sq);
         Some(piece)
+    }
+
+    pub(crate) fn pieces_key(&self) -> u64 {
+        self.pieces_key
     }
 
     pub fn piece_on(&self, sq: Square) -> Option<Piece> {
