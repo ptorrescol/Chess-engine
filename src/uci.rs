@@ -1,0 +1,364 @@
+//! Talking to a chess GUI over the UCI protocol: plain text commands on
+//! stdin, answers on stdout. A game looks like this:
+//!
+//! ```text
+//! GUI:    uci                                 who are you?
+//! engine: id name ... uciok
+//! GUI:    isready                             finished loading?
+//! engine: readyok
+//! GUI:    ucinewgame
+//! GUI:    position startpos moves e2e4
+//! GUI:    go wtime 60000 btime 60000
+//! engine: info depth 1 ...                    what it thinks so far
+//! engine: bestmove e7e5
+//! ```
+//!
+//! The engine has no memory between moves: every time, the GUI sends the
+//! whole game again with "position".
+//!
+//! The search runs on its own thread. This one only reads commands, so it
+//! can react to "stop" or "isready" while the engine is thinking.
+
+use std::io::{self, BufRead, Write};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::thread::{self, JoinHandle};
+use std::time::{Duration, Instant};
+
+use crate::attacks;
+use crate::board::Board;
+use crate::eval;
+use crate::perft::divide;
+use crate::search::{self, Limits, SearchResult};
+use crate::time::TimeBudget;
+use crate::types::Color;
+
+const HELP: &str = "\
+commands:
+  position startpos [moves e2e4 ...]
+  position fen <fen> [moves e2e4 ...]
+  go depth <n>      search n moves ahead, print the best move
+  go nodes <n>      search n positions
+  go movetime <ms>  think for at most this long
+  go wtime <ms> btime <ms> [winc <ms>] [binc <ms>] [movestogo <n>]
+                    think for a sensible share of the clock
+  go infinite       think until 'stop'
+  stop       stop thinking and print the best move
+  perft <depth>
+  eval       show the static evaluation
+  d          show the board
+  quit
+from a GUI: uci, isready, ucinewgame";
+
+/// Reads and answers commands until "quit" or the end of the input.
+pub fn run() {
+    // Build the tables now rather than on the first move's clock.
+    attacks::init();
+    println!("chess-engine {}", env!("CARGO_PKG_VERSION"));
+
+    let mut game = Game::new();
+    let mut running: Option<Search> = None;
+    for line in io::stdin().lock().lines() {
+        let Ok(line) = line else { break };
+        // The GUI's clock is already running, so ours starts here too.
+        let received = Instant::now();
+        let words: Vec<&str> = line.split_whitespace().collect();
+        match words.as_slice() {
+            [] => {}
+            ["uci"] => {
+                println!("id name chess-engine {}", env!("CARGO_PKG_VERSION"));
+                println!("id author Pablo");
+                println!("uciok");
+            }
+            ["isready"] => println!("readyok"),
+            ["ucinewgame"] => {
+                stop(&mut running);
+                game = Game::new();
+            }
+            ["position", rest @ ..] => match Game::parse(rest) {
+                Ok(g) => game = g,
+                Err(e) => println!("info string error: {e}"),
+            },
+            ["go", rest @ ..] => match parse_go(rest, game.board.side_to_move, received) {
+                Ok(go) => {
+                    stop(&mut running);
+                    running = Some(Search::start(&game, go, received));
+                }
+                Err(e) => println!("info string error: {e}"),
+            },
+            ["stop"] => stop(&mut running),
+            ["quit"] => {
+                stop(&mut running);
+                return;
+            }
+            // There are no options yet and no debug mode.
+            ["setoption" | "debug" | "ponderhit", ..] => {}
+
+            // Not part of UCI, for use by hand.
+            ["d"] => println!("{}\nFEN: {}", game.board, game.board.to_fen()),
+            ["perft", depth] => match depth.parse() {
+                Ok(depth) => run_perft(&game.board, depth),
+                Err(_) => println!("info string error: depth must be a number"),
+            },
+            ["eval"] => print_eval(&game.board),
+            ["help"] => println!("{HELP}"),
+            _ => println!("info string unknown command: {line} (try 'help')"),
+        }
+    }
+
+    // The input ended without "quit", e.g. because it came from a file.
+    // Let the last search finish, unless it never would.
+    if let Some(search) = running {
+        if search.infinite {
+            search.stop();
+        } else {
+            search.thread.join().ok();
+        }
+    }
+}
+
+/// The current position, and how the game got there.
+struct Game {
+    board: Board,
+    /// Keys of all the positions before the current one.
+    history: Vec<u64>,
+}
+
+impl Game {
+    fn new() -> Game {
+        Game { board: Board::startpos(), history: Vec::new() }
+    }
+
+    /// Parses the arguments of a "position" command.
+    fn parse(args: &[&str]) -> Result<Game, String> {
+        let moves_at = args.iter().position(|&w| w == "moves").unwrap_or(args.len());
+        let (setup, moves) = args.split_at(moves_at);
+
+        let mut game = Game::new();
+        match setup {
+            ["startpos"] => {}
+            ["fen", fen @ ..] => {
+                game.board = Board::from_fen(&fen.join(" ")).map_err(|e| e.to_string())?;
+            }
+            _ => return Err("expected 'startpos' or 'fen <fen>'".to_string()),
+        }
+
+        for text in moves.iter().skip(1) {
+            let mv = game
+                .board
+                .parse_move(text)
+                .ok_or_else(|| format!("illegal move {text}"))?;
+            game.history.push(game.board.hash());
+            game.board.make_move(mv);
+        }
+        Ok(game)
+    }
+}
+
+/// What a "go" command asks for.
+#[derive(Debug)]
+struct Go {
+    limits: Limits,
+    /// Don't answer before "stop", even when there is nothing left to
+    /// search.
+    infinite: bool,
+}
+
+/// Parses the arguments of a "go" command.
+fn parse_go(args: &[&str], side: Color, received: Instant) -> Result<Go, String> {
+    let mut limits = Limits::depth(search::MAX_DEPTH);
+    let mut limited = false;
+    // UCI doesn't say what a bare "go" means; engines take it as infinite.
+    let mut infinite = args.is_empty();
+    let mut move_time = None;
+    let mut moves_to_go = None;
+    // Time left and increment, by color.
+    let mut left = [None; 2];
+    let mut increment = [Duration::ZERO; 2];
+
+    let mut args = args.iter();
+    while let Some(&name) = args.next() {
+        match name {
+            "infinite" => {
+                infinite = true;
+                continue;
+            }
+            "depth" | "nodes" | "movetime" | "wtime" | "btime" | "winc" | "binc" | "movestogo" => {}
+            // The protocol says to skip anything unknown.
+            _ => continue,
+        }
+        let value: i64 = args
+            .next()
+            .and_then(|v| v.parse().ok())
+            .ok_or_else(|| format!("{name} needs a number"))?;
+        // Some GUIs send a negative clock when a player is out of time.
+        let value = value.max(0) as u64;
+        let time = Duration::from_millis(value);
+        match name {
+            "depth" => {
+                limits.depth = value.clamp(1, search::MAX_DEPTH as u64) as u32;
+                limited = true;
+            }
+            "nodes" => {
+                limits.nodes = Some(value);
+                limited = true;
+            }
+            "movetime" => move_time = Some(time),
+            "wtime" => left[Color::White.index()] = Some(time),
+            "btime" => left[Color::Black.index()] = Some(time),
+            "winc" => increment[Color::White.index()] = time,
+            "binc" => increment[Color::Black.index()] = time,
+            _ => moves_to_go = Some(value.min(1_000) as u32),
+        }
+    }
+
+    if infinite {
+        return Ok(Go { limits, infinite });
+    }
+    limits.budget = match (move_time, left[side.index()]) {
+        (Some(time), _) => Some(TimeBudget::move_time(received, time)),
+        (None, Some(left)) => {
+            Some(TimeBudget::from_clock(received, left, increment[side.index()], moves_to_go))
+        }
+        (None, None) => None,
+    };
+    if !limited && limits.budget.is_none() {
+        return Err("go needs a limit, the side to move's clock or 'infinite'".to_string());
+    }
+    Ok(Go { limits, infinite })
+}
+
+/// A search on its own thread. It prints its own answer.
+struct Search {
+    stop: Arc<AtomicBool>,
+    infinite: bool,
+    thread: JoinHandle<()>,
+}
+
+impl Search {
+    fn start(game: &Game, go: Go, received: Instant) -> Search {
+        let stop = Arc::new(AtomicBool::new(false));
+        let infinite = go.infinite;
+        let board = game.board.clone();
+        let history = game.history.clone();
+        let flag = Arc::clone(&stop);
+        let thread = thread::spawn(move || {
+            let report = |result: &SearchResult| send(&info(result, received.elapsed()));
+            let result = search::deepen(&board, &history, go.limits, &flag, report);
+            // park() may also return for no reason, so check each time.
+            while infinite && !flag.load(Ordering::Relaxed) {
+                thread::park();
+            }
+            match result.best_move {
+                Some(mv) => send(&format!("bestmove {mv}")),
+                None => send("bestmove (none)"),
+            }
+        });
+        Search { stop, infinite, thread }
+    }
+
+    /// Ends the search and waits until it has printed its move.
+    fn stop(self) {
+        self.stop.store(true, Ordering::Relaxed);
+        self.thread.thread().unpark();
+        self.thread.join().ok();
+    }
+}
+
+fn stop(running: &mut Option<Search>) {
+    if let Some(search) = running.take() {
+        search.stop();
+    }
+}
+
+/// Prints a line. Unlike println! it doesn't panic if the GUI is gone.
+fn send(line: &str) {
+    let mut out = io::stdout().lock();
+    writeln!(out, "{line}").and_then(|_| out.flush()).ok();
+}
+
+/// The "info" line for a finished depth.
+fn info(result: &SearchResult, elapsed: Duration) -> String {
+    let score = match search::mate_in(result.score) {
+        Some(n) => format!("mate {n}"),
+        None => format!("cp {}", result.score),
+    };
+    let nps = (result.nodes as f64 / elapsed.as_secs_f64().max(1e-6)) as u64;
+    let mut line = format!(
+        "info depth {} score {score} nodes {} nps {nps} time {}",
+        result.depth,
+        result.nodes,
+        elapsed.as_millis()
+    );
+    if let Some(mv) = result.best_move {
+        line += &format!(" pv {mv}");
+    }
+    line
+}
+
+fn run_perft(board: &Board, depth: u32) {
+    let start = Instant::now();
+    let split = divide(board, depth);
+    let nodes: u64 = split.iter().map(|(_, n)| n).sum();
+    let elapsed = start.elapsed();
+
+    for (mv, n) in &split {
+        println!("{mv}: {n}");
+    }
+    println!("Nodes searched: {nodes}");
+
+    // Timing goes to stderr so stdout stays in the standard format.
+    let secs = elapsed.as_secs_f64();
+    let nps = if secs > 0.0 { (nodes as f64 / secs) as u64 } else { 0 };
+    eprintln!("time: {:.3}s, {nps} nodes/s", secs);
+}
+
+fn print_eval(board: &Board) {
+    let parts = eval::eval_parts(board);
+    println!("             white   black");
+    println!("material   {:7} {:7}", parts.material[0], parts.material[1]);
+    println!("squares    {:7} {:7}", parts.pst[0], parts.pst[1]);
+    println!("phase: {}", if parts.endgame { "endgame" } else { "middlegame" });
+    println!("score (white's view): {}", parts.white_score());
+    println!("score (side to move): {}", eval::evaluate(board));
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn go(args: &str) -> Result<Go, String> {
+        let words: Vec<&str> = args.split_whitespace().collect();
+        parse_go(&words, Color::White, Instant::now())
+    }
+
+    #[test]
+    fn go_options() {
+        let depth = go("depth 7").unwrap();
+        assert_eq!(depth.limits.depth, 7);
+        assert!(depth.limits.budget.is_none() && !depth.infinite);
+        assert_eq!(go("nodes 5000").unwrap().limits.nodes, Some(5_000));
+        assert!(go("wtime 1000 btime 1000 movestogo 5").unwrap().limits.budget.is_some());
+        assert!(go("infinite").unwrap().infinite);
+        assert!(go("").unwrap().infinite);
+        // Unknown options are skipped.
+        assert_eq!(go("ponder depth 3 foo 4").unwrap().limits.depth, 3);
+    }
+
+    #[test]
+    fn bad_go() {
+        assert!(go("depth").is_err());
+        assert!(go("depth x").is_err());
+        // Only the opponent's clock.
+        assert!(go("btime 1000").is_err());
+    }
+
+    #[test]
+    fn position_keeps_the_history() {
+        let game = Game::parse(&["startpos", "moves", "g1f3", "g8f6", "f3g1", "f6g8"]).unwrap();
+        assert_eq!(game.history.len(), 4);
+        assert_eq!(game.history[0], game.board.hash());
+        assert!(Game::parse(&["startpos", "moves", "e2e5"]).is_err());
+        assert!(Game::parse(&["e2e4"]).is_err());
+    }
+}

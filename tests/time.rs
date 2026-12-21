@@ -40,11 +40,11 @@ fn legal_move_within_the_limit() {
             let time = Duration::from_millis(ms);
             check(fen, time, |start| TimeBudget::move_time(start, time));
             check(fen, time, |start| {
-                TimeBudget::from_clock(start, time, Duration::ZERO)
+                TimeBudget::from_clock(start, time, Duration::ZERO, None)
             });
             // An increment bigger than the clock can't be spent early.
             check(fen, time, |start| {
-                TimeBudget::from_clock(start, time, Duration::from_secs(1))
+                TimeBudget::from_clock(start, time, Duration::from_secs(1), None)
             });
         }
         // No time at all still has to give a move.

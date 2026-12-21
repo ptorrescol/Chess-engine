@@ -17,8 +17,9 @@ const OVERHEAD: Duration = Duration::from_millis(10);
 /// increment this is what the final moves are played on.
 const RESERVE: Duration = Duration::from_millis(100);
 
-/// How many more moves we pretend the game will last. The time left is
-/// divided by this again on every move, so it shrinks but never runs out.
+/// How many more moves we pretend the game will last, unless the GUI says
+/// more time is coming sooner. The time left is divided by this again on
+/// every move, so it shrinks but never runs out.
 const MOVES_TO_GO: u32 = 30;
 
 /// How long one move may take, counted from `start`.
@@ -41,11 +42,21 @@ impl TimeBudget {
     /// A slow depth may take up to three times that, but never more than
     /// half the clock.
     ///
+    /// `moves_to_go` is how many moves are left until the clock gets more
+    /// time, in controls like 40 moves in 5 minutes. Time saved carries
+    /// over, so even the last move before that keeps to half the clock.
+    ///
     /// Once only the reserve is left, thinking is paid for by the
     /// increment alone. Without one the engine moves almost instantly.
-    pub fn from_clock(start: Instant, left: Duration, increment: Duration) -> TimeBudget {
+    pub fn from_clock(
+        start: Instant,
+        left: Duration,
+        increment: Duration,
+        moves_to_go: Option<u32>,
+    ) -> TimeBudget {
         let usable = left.saturating_sub(RESERVE);
-        let target = usable / MOVES_TO_GO + increment * 3 / 4;
+        let moves = moves_to_go.unwrap_or(MOVES_TO_GO).clamp(1, MOVES_TO_GO);
+        let target = usable / moves + increment * 3 / 4;
         let hard = (target * 3)
             .min((usable + increment) / 2)
             .min(without_overhead(left) / 2);
@@ -101,20 +112,31 @@ mod tests {
 
     #[test]
     fn clock_share() {
-        let b = TimeBudget::from_clock(Instant::now(), ms(3_100), ms(0));
+        let b = TimeBudget::from_clock(Instant::now(), ms(3_100), ms(0), None);
         assert_eq!(b.soft, ms(100));
         assert_eq!(b.hard, ms(300));
-        let b = TimeBudget::from_clock(Instant::now(), ms(3_100), ms(100));
+        let b = TimeBudget::from_clock(Instant::now(), ms(3_100), ms(100), None);
         assert_eq!(b.soft, ms(175));
+    }
+
+    #[test]
+    fn spends_more_when_time_is_coming() {
+        let soft = |moves| TimeBudget::from_clock(Instant::now(), ms(3_100), ms(0), moves).soft;
+        assert_eq!(soft(Some(10)), ms(300));
+        assert_eq!(soft(Some(1)), ms(1_500));
+        // Far away is the same as never.
+        assert_eq!(soft(Some(80)), soft(None));
     }
 
     #[test]
     fn never_plans_past_the_clock() {
         for left in [0, 1, 5, 10, 20, 100, 1_000, 60_000] {
             for inc in [0, 10, 1_000, 10_000] {
-                let b = TimeBudget::from_clock(Instant::now(), ms(left), ms(inc));
-                assert!(b.soft <= b.hard, "{left}+{inc}");
-                assert!(b.hard <= ms(left) / 2, "{left}+{inc}");
+                for moves in [None, Some(0), Some(1), Some(5), Some(200)] {
+                    let b = TimeBudget::from_clock(Instant::now(), ms(left), ms(inc), moves);
+                    assert!(b.soft <= b.hard, "{left}+{inc} {moves:?}");
+                    assert!(b.hard <= ms(left) / 2, "{left}+{inc} {moves:?}");
+                }
             }
         }
     }
@@ -126,7 +148,7 @@ mod tests {
         for start in [1_000, 3_000, 15_000, 60_000] {
             let mut left = ms(start);
             for mv in 1..=120 {
-                let b = TimeBudget::from_clock(Instant::now(), left, ms(0));
+                let b = TimeBudget::from_clock(Instant::now(), left, ms(0), None);
                 let spent = b.hard + ms(1);
                 assert!(spent < left, "{start} ms: lost on time at move {mv}");
                 left -= spent;
@@ -136,11 +158,11 @@ mod tests {
 
     #[test]
     fn stops_between_depths() {
-        let b = TimeBudget::from_clock(Instant::now(), ms(600_000), ms(0));
+        let b = TimeBudget::from_clock(Instant::now(), ms(600_000), ms(0), None);
         assert!(b.allows_next_depth(ms(10)));
         // The hard limit is a minute, so a 40 second depth is the last.
         assert!(!b.allows_next_depth(ms(40_000)));
-        let empty = TimeBudget::from_clock(Instant::now(), ms(0), ms(0));
+        let empty = TimeBudget::from_clock(Instant::now(), ms(0), ms(0), None);
         assert!(!empty.allows_next_depth(ms(0)));
         assert!(empty.out_of_time());
     }
