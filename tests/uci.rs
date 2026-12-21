@@ -6,8 +6,8 @@ use std::sync::mpsc::{Receiver, channel};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use chess_engine::board::Board;
-use chess_engine::types::PieceKind;
+use mayfly::board::Board;
+use mayfly::types::PieceKind;
 
 struct Engine {
     child: Child,
@@ -36,7 +36,7 @@ impl Engine {
     }
 
     fn ours() -> Engine {
-        Engine::start(env!("CARGO_BIN_EXE_chess-engine"))
+        Engine::start(env!("CARGO_BIN_EXE_mayfly"))
     }
 
     fn send(&mut self, command: &str) {

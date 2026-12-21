@@ -2,9 +2,9 @@
 
 use std::time::{Duration, Instant};
 
-use chess_engine::board::Board;
-use chess_engine::search::{MAX_DEPTH, search_timed};
-use chess_engine::time::TimeBudget;
+use mayfly::board::Board;
+use mayfly::search::{MAX_DEPTH, search_timed};
+use mayfly::time::TimeBudget;
 
 const FENS: [&str; 6] = [
     "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1",
@@ -34,7 +34,7 @@ fn check(fen: &str, limit: Duration, budget: impl Fn(Instant) -> TimeBudget) {
 // One test, so that nothing else is using the CPU while it runs.
 #[test]
 fn legal_move_within_the_limit() {
-    chess_engine::attacks::init();
+    mayfly::attacks::init();
     for fen in FENS {
         for ms in [5, 10, 50, 200] {
             let time = Duration::from_millis(ms);

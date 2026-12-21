@@ -1,4 +1,4 @@
-# chess-engine
+# Mayfly
 
 A UCI chess engine written in Rust, built phase by phase for fun and learning.
 
@@ -14,7 +14,7 @@ A UCI chess engine written in Rust, built phase by phase for fun and learning.
 
 ```sh
 cargo build --release
-./target/release/chess-engine
+./target/release/mayfly
 ```
 
 ## Usage

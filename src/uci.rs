@@ -55,7 +55,7 @@ from a GUI: uci, isready, ucinewgame, setoption name Hash value <MB>";
 pub fn run() {
     // Build the tables now rather than on the first move's clock.
     attacks::init();
-    println!("chess-engine {}", env!("CARGO_PKG_VERSION"));
+    println!("Mayfly {}", env!("CARGO_PKG_VERSION"));
 
     // Every search locks the table until it's done, and there is only one
     // search at a time, so nobody ever waits for it.
@@ -70,7 +70,7 @@ pub fn run() {
         match words.as_slice() {
             [] => {}
             ["uci"] => {
-                println!("id name chess-engine {}", env!("CARGO_PKG_VERSION"));
+                println!("id name Mayfly {}", env!("CARGO_PKG_VERSION"));
                 println!("id author Pablo");
                 println!(
                     "option name Hash type spin default {} min 1 max {}",

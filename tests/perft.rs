@@ -6,8 +6,8 @@
 //!
 //!     cargo test --release -- --ignored
 
-use chess_engine::board::Board;
-use chess_engine::perft::perft;
+use mayfly::board::Board;
+use mayfly::perft::perft;
 
 struct Case {
     name: &'static str,
