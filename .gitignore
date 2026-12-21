@@ -4,7 +4,3 @@
 .DS_Store
 .idea/
 .vscode/
-
-# local tooling
-CLAUDE.md
-.claude/
