@@ -117,6 +117,18 @@ mod tests {
     }
 
     #[test]
+    fn passing_updates_the_key() {
+        // With an en passant capture that is gone after the pass.
+        let mut board = after("e2e4 g8f6 e4e5 d7d5");
+        let before = board.hash();
+        board.pass();
+        assert_ne!(board.hash(), before);
+        assert_eq!(board.hash(), hash(&board.to_fen()));
+        assert_eq!(board.side_to_move, Color::Black);
+        assert_eq!(board.en_passant, None);
+    }
+
+    #[test]
     fn state_changes_the_key() {
         let all = hash("r3k2r/8/8/8/8/8/8/R3K2R w KQkq - 0 1");
         assert_ne!(all, hash("r3k2r/8/8/8/8/8/8/R3K2R b KQkq - 0 1"));

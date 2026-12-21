@@ -113,6 +113,20 @@ impl Board {
         self.side_to_move = us.flip();
     }
 
+    /// Hands the turn to the other side without moving. Not legal in
+    /// chess, but useful in the search. Don't call it when in check.
+    pub fn pass(&mut self) {
+        self.en_passant = None;
+        // A position from before the pass coming back is no repetition,
+        // as it took an illegal move to get there. With the clock at zero
+        // the search won't look that far back.
+        self.halfmove_clock = 0;
+        if self.side_to_move == Color::Black {
+            self.fullmove_number += 1;
+        }
+        self.side_to_move = self.side_to_move.flip();
+    }
+
     /// All legal moves in this position.
     pub fn legal_moves(&self) -> MoveList {
         let mut moves = self.pseudo_legal_moves();

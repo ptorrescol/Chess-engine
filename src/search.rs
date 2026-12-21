@@ -42,6 +42,14 @@
 //! the stored score is the answer. If not, the best move from last time
 //! is tried first. The table is kept between moves, so most of what was
 //! found while thinking about the last move is still there.
+//!
+//! Null-move pruning: having the move is nearly always an advantage. So
+//! if a side could pass and still be better off than the opponent will
+//! allow, some real move will do at least as well, and the position can
+//! be skipped. Finding that out is cheap, because the search after the
+//! pass doesn't have to go as deep. Unlike alpha-beta this is a gamble:
+//! in "zugzwang" every move makes things worse, and passing would be the
+//! best one. That mostly happens in pawn endings, so there it's off.
 
 use std::sync::atomic::{self, AtomicBool};
 use std::time::Duration;
@@ -75,6 +83,13 @@ pub const MAX_DEPTH: u32 = 64;
 /// The table doesn't know how close the fifty-move rule is, so from this
 /// halfmove clock on its scores are not trusted.
 const TT_MAX_CLOCK: u32 = 80;
+
+/// Null-move pruning starts this many plies above the leaves. Closer to
+/// them there is too little to save.
+const NULL_MOVE_MIN_DEPTH: u32 = 3;
+
+/// How much shallower than a real move a pass is searched.
+const NULL_MOVE_REDUCTION: u32 = 2;
 
 /// How often to look at the clock, in nodes (a power of two). About half
 /// a millisecond apart, and too rare to slow the search down.
@@ -336,7 +351,7 @@ fn search_root(
         };
         let mut next = board.clone();
         next.make_move(moves[index]);
-        let score = -alpha_beta(&next, depth - 1, -INFINITY, -alpha, 1, state);
+        let score = -alpha_beta(&next, depth - 1, -INFINITY, -alpha, 1, true, state);
         if state.stopped {
             break;
         }
@@ -423,12 +438,16 @@ fn negamax(board: &Board, depth: u32, ply: i32, state: &mut SearchState) -> i32 
 /// window [alpha, beta]: if the true score is below alpha we only learn
 /// "at most alpha", if it's above beta only "at least beta". Inside the
 /// window the score is exact, which is all the parent needs.
+///
+/// `can_pass` is false right after a pass. Two in a row would only lead
+/// back to the same position, searched less deeply.
 fn alpha_beta(
     board: &Board,
     depth: u32,
     mut alpha: i32,
     beta: i32,
     ply: i32,
+    can_pass: bool,
     state: &mut SearchState,
 ) -> i32 {
     if state.visit() {
@@ -478,6 +497,32 @@ fn alpha_beta(
         return score;
     }
 
+    // Null move, see the top of the file. Not worth a try unless the
+    // position already looks good enough. When the fifty-move rule is
+    // close a pass would hide it, since it resets the clock.
+    if can_pass
+        && depth >= NULL_MOVE_MIN_DEPTH
+        && board.halfmove_clock < TT_MAX_CLOCK
+        && board.has_pieces(board.side_to_move)
+        && !board.in_check()
+        && evaluate(board) >= beta
+    {
+        let mut next = board.clone();
+        next.pass();
+        let reduced = depth - 1 - NULL_MOVE_REDUCTION;
+        // Only whether it reaches beta matters, so the window is as
+        // narrow as can be.
+        let score = -alpha_beta(&next, reduced, -beta, -beta + 1, ply + 1, false, state);
+        if state.stopped {
+            return 0;
+        }
+        if score >= beta {
+            let entry = Entry { best_move: None, score: beta, depth, bound: Bound::Lower };
+            state.tt.put(key, ply, entry);
+            return beta;
+        }
+    }
+
     let ply_index = (ply as usize).min(MAX_PLY - 1);
     let mut scores = [0; MAX_MOVES];
     for (i, &mv) in moves.iter().enumerate() {
@@ -495,7 +540,7 @@ fn alpha_beta(
         next.make_move(mv);
         // The child's window is ours flipped round: what is good for us
         // is bad for them.
-        let score = -alpha_beta(&next, depth - 1, -beta, -alpha, ply + 1, state);
+        let score = -alpha_beta(&next, depth - 1, -beta, -alpha, ply + 1, true, state);
         if state.stopped {
             return 0;
         }
@@ -862,6 +907,30 @@ mod tests {
                 assert!(ab.nodes <= nm.nodes);
             }
         }
+    }
+
+    #[test]
+    fn no_passing_in_pawn_endings() {
+        // Black has to give way to the white king and would love to pass.
+        // A search that thinks it can gets the score wrong.
+        let fens = [
+            "8/8/4p3/4P3/5K2/8/8/2k5 b - - 0 1",
+            "8/2p5/2P5/5K2/8/6k1/8/8 b - - 0 1",
+        ];
+        for fen in fens {
+            let b = Board::from_fen(fen).unwrap();
+            assert_eq!(search(&b, 5).score, search_negamax(&b, 5).score, "{fen}");
+        }
+    }
+
+    #[test]
+    fn passing_cuts_nodes() {
+        // Depth 6 takes about 355 thousand nodes without null moves and
+        // about 100 thousand with them.
+        let b = Board::from_fen("r2q1rk1/pp2bppp/2n1bn2/3p4/3N4/2N1B3/PPP1BPPP/R2Q1RK1 w - - 0 1")
+            .unwrap();
+        let r = search(&b, 6);
+        assert!(r.nodes < 200_000, "{}", r.nodes);
     }
 
     /// Plays `moves` from `fen`; returns the final position and the keys

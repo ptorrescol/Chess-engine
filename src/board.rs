@@ -140,6 +140,12 @@ impl Board {
         self.colors[color.index()] & self.pieces[kind.index()]
     }
 
+    /// Whether a color has anything besides its king and pawns.
+    pub fn has_pieces(&self, color: Color) -> bool {
+        let king_and_pawns = self.kind(PieceKind::King) | self.kind(PieceKind::Pawn);
+        self.color(color) & king_and_pawns != self.color(color)
+    }
+
     pub fn occupied(&self) -> Bitboard {
         self.colors[0] | self.colors[1]
     }
