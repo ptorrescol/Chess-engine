@@ -1,5 +1,5 @@
-//! Choosing a move: look ahead a fixed number of moves and assume both
-//! sides always play their best reply.
+//! Choosing a move: look a number of moves ahead and assume both sides
+//! always play their best reply.
 //!
 //! Negamax: a position's score is always from the side to move's point
 //! of view, so the score of a move for me is minus the score of the
@@ -25,10 +25,19 @@
 //! root of the positions plain negamax does. So before searching, each
 //! move gets a guess at how good it is (see `order_score`), and the
 //! moves are tried best guess first.
+//!
+//! Iterative deepening: search depth 1, then 2, then 3, and so on until
+//! the time runs out. Each depth takes several times longer than the one
+//! before, so repeating the shallow ones costs little. In return there is
+//! always a finished move ready to play, and the best move of one depth
+//! is a very good first guess for the next.
+
+use std::time::Duration;
 
 use crate::board::Board;
 use crate::eval::{PIECE_VALUES, evaluate};
 use crate::moves::{MAX_MOVES, Move};
+use crate::time::TimeBudget;
 use crate::types::{Color, PieceKind};
 
 /// Score for being checkmated right now. Mates further away are scored
@@ -44,8 +53,15 @@ const INFINITY: i32 = 32_000;
 const MATE_THRESHOLD: i32 = MATE - 1_000;
 
 /// Deepest ply the killer table has room for. The main search never gets
-/// near it with a fixed depth, but it keeps the indexing safe.
+/// near it, but it keeps the indexing safe.
 const MAX_PLY: usize = 128;
+
+/// Deepest iteration. Only positions with almost no moves get this far.
+pub const MAX_DEPTH: u32 = 64;
+
+/// How often to look at the clock, in nodes (a power of two). About half
+/// a millisecond apart, and too rare to slow the search down.
+const CLOCK_INTERVAL: u64 = 512;
 
 #[derive(Debug, Clone, Copy)]
 pub struct SearchResult {
@@ -53,75 +69,192 @@ pub struct SearchResult {
     pub best_move: Option<Move>,
     /// From the side to move's point of view, in centipawns.
     pub score: i32,
-    /// Positions visited.
+    /// Deepest depth searched to the end.
+    pub depth: u32,
+    /// Positions visited, over all depths.
     pub nodes: u64,
 }
 
-/// Best move found with an alpha-beta search to `depth` plies.
+/// What one search keeps track of while it runs.
+struct SearchState {
+    nodes: u64,
+    ordering: Ordering,
+    budget: Option<TimeBudget>,
+    /// Set when time runs out. From then on every score is meaningless
+    /// and all the calls just return.
+    stopped: bool,
+}
+
+impl SearchState {
+    fn new(budget: Option<TimeBudget>) -> SearchState {
+        SearchState {
+            nodes: 0,
+            ordering: Ordering::new(),
+            budget,
+            stopped: false,
+        }
+    }
+
+    /// Counts a node and now and then looks at the clock. Returns true
+    /// if the search has to stop.
+    fn visit(&mut self) -> bool {
+        self.nodes += 1;
+        if self.nodes.is_multiple_of(CLOCK_INTERVAL) && self.budget.is_some_and(|b| b.out_of_time()) {
+            self.stopped = true;
+        }
+        self.stopped
+    }
+}
+
+/// Best move at exactly `depth` plies, however long it takes.
 pub fn search(board: &Board, depth: u32) -> SearchResult {
-    let mut ordering = Ordering::new();
-    // At the root, alpha is the best score so far: a move only matters
-    // if it beats that, so each child is searched with that window.
-    //
-    // The root moves themselves stay in generation order, so on a tie
-    // the same move wins as before (and as in plain negamax). Ordering
-    // the root pays off once iterative deepening gives a best move from
-    // the previous iteration to put first.
-    root(board, depth, |b, d, alpha, nodes| {
-        -alpha_beta(b, d, -INFINITY, -alpha, 1, nodes, &mut ordering)
-    })
+    deepen(board, depth, None)
+}
+
+/// Best move that can be found within `budget`, looking at most
+/// `max_depth` plies ahead.
+pub fn search_timed(board: &Board, max_depth: u32, budget: TimeBudget) -> SearchResult {
+    deepen(board, max_depth, Some(budget))
+}
+
+/// Searches depth 1, 2, 3... and returns the result of the last depth
+/// that was finished.
+fn deepen(board: &Board, max_depth: u32, budget: Option<TimeBudget>) -> SearchResult {
+    let mut state = SearchState::new(budget);
+    let moves = board.legal_moves();
+    if moves.is_empty() {
+        return no_moves(board);
+    }
+
+    // If not even depth 1 gets anywhere, any legal move beats losing on
+    // time.
+    let mut best = RootBest { index: 0, score: 0 };
+    let mut finished = 0;
+    let mut depth_start = Duration::ZERO;
+    for depth in 1..=max_depth.clamp(1, MAX_DEPTH) {
+        let found = search_root(board, &moves, best.index, depth, &mut state);
+        if state.stopped {
+            // The unfinished depth is thrown away, unless it's the only
+            // one there is.
+            if let (0, Some(found)) = (finished, found) {
+                best = found;
+            }
+            break;
+        }
+        if let Some(found) = found {
+            best = found;
+        }
+        finished = depth;
+
+        // A forced mate won't get any faster by looking deeper: all the
+        // shorter ones have been ruled out already.
+        if mate_in(best.score).is_some() {
+            break;
+        }
+        if let Some(budget) = &state.budget {
+            // With only one legal move there is nothing to think about.
+            let now = budget.elapsed();
+            if moves.len() == 1 || !budget.allows_next_depth(now.saturating_sub(depth_start)) {
+                break;
+            }
+            depth_start = now;
+        }
+    }
+    SearchResult {
+        best_move: Some(moves[best.index]),
+        score: best.score,
+        depth: finished,
+        nodes: state.nodes,
+    }
+}
+
+/// The best root move so far, as an index into the generated moves.
+#[derive(Clone, Copy)]
+struct RootBest {
+    index: usize,
+    score: i32,
+}
+
+/// Tries every root move at one depth, starting with `first`, the best
+/// move of the previous depth. If the search is stopped halfway this is
+/// the best move so far, or None if not even one was finished.
+///
+/// When moves tie, the one generated earliest wins, whatever order they
+/// were tried in. That way the order only changes the speed, never the
+/// move. To notice a tie, a move generated before the current best is
+/// searched with alpha one point lower: with alpha at the best score,
+/// "just as good" and "worse" would look the same.
+fn search_root(
+    board: &Board,
+    moves: &[Move],
+    first: usize,
+    depth: u32,
+    state: &mut SearchState,
+) -> Option<RootBest> {
+    state.nodes += 1;
+    let mut best: Option<RootBest> = None;
+    let others = (0..moves.len()).filter(|&i| i != first);
+    for index in std::iter::once(first).chain(others) {
+        let alpha = match best {
+            None => -INFINITY,
+            Some(b) if index < b.index => b.score - 1,
+            Some(b) => b.score,
+        };
+        let mut next = board.clone();
+        next.make_move(moves[index]);
+        let score = -alpha_beta(&next, depth - 1, -INFINITY, -alpha, 1, state);
+        if state.stopped {
+            break;
+        }
+        if score > alpha {
+            best = Some(RootBest { index, score });
+        }
+    }
+    best
+}
+
+/// The result when the game is already over: checkmate or stalemate.
+fn no_moves(board: &Board) -> SearchResult {
+    SearchResult {
+        best_move: None,
+        score: if board.in_check() { -MATE } else { 0 },
+        depth: 0,
+        nodes: 1,
+    }
 }
 
 /// The same search without pruning. Much slower; it's kept so the tests
 /// can check that alpha-beta gives the same answer.
 pub fn search_negamax(board: &Board, depth: u32) -> SearchResult {
-    root(board, depth, |b, d, _alpha, nodes| -negamax(b, d, 1, nodes))
-}
-
-/// Tries every move at the root and keeps the best one. `score_child`
-/// scores the position after a move, from our side's point of view,
-/// given the best score found so far.
-fn root(
-    board: &Board,
-    depth: u32,
-    mut score_child: impl FnMut(&Board, u32, i32, &mut u64) -> i32,
-) -> SearchResult {
-    let mut nodes = 1;
     let moves = board.legal_moves();
     if moves.is_empty() {
-        let score = if board.in_check() { -MATE } else { 0 };
-        return SearchResult {
-            best_move: None,
-            score,
-            nodes,
-        };
+        return no_moves(board);
     }
-
+    let mut state = SearchState::new(None);
+    state.nodes += 1;
     let depth = depth.max(1);
-    let mut best_move = moves[0];
-    let mut best_score = -INFINITY;
-    for &mv in &moves {
+    let mut best = RootBest { index: 0, score: -INFINITY };
+    for (index, &mv) in moves.iter().enumerate() {
         let mut next = board.clone();
         next.make_move(mv);
-        let score = score_child(&next, depth - 1, best_score, &mut nodes);
-        // Strictly greater: on a tie the earlier move stays, so both
-        // searches pick the same move.
-        if score > best_score {
-            best_score = score;
-            best_move = mv;
+        let score = -negamax(&next, depth - 1, 1, &mut state);
+        // Strictly greater: on a tie the earlier move stays.
+        if score > best.score {
+            best = RootBest { index, score };
         }
     }
     SearchResult {
-        best_move: Some(best_move),
-        score: best_score,
-        nodes,
+        best_move: Some(moves[best.index]),
+        score: best.score,
+        depth,
+        nodes: state.nodes,
     }
 }
 
 /// Plain negamax. `ply` is how many moves we are from the root, used to
 /// score nearer mates higher.
-fn negamax(board: &Board, depth: u32, ply: i32, nodes: &mut u64) -> i32 {
-    *nodes += 1;
+fn negamax(board: &Board, depth: u32, ply: i32, state: &mut SearchState) -> i32 {
+    state.nodes += 1;
     // Check for mate and stalemate before stopping at depth 0, so that a
     // mate on the last move searched is still seen as a mate.
     let moves = board.legal_moves();
@@ -131,14 +264,14 @@ fn negamax(board: &Board, depth: u32, ply: i32, nodes: &mut u64) -> i32 {
     if depth == 0 {
         // Same capture search as alpha-beta uses, with a window that
         // cuts nothing off, so the two searches still agree exactly.
-        return quiescence(board, -INFINITY, INFINITY, nodes);
+        return quiescence(board, -INFINITY, INFINITY, state);
     }
 
     let mut best = -INFINITY;
     for &mv in &moves {
         let mut next = board.clone();
         next.make_move(mv);
-        let score = -negamax(&next, depth - 1, ply + 1, nodes);
+        let score = -negamax(&next, depth - 1, ply + 1, state);
         best = best.max(score);
     }
     best
@@ -154,22 +287,23 @@ fn alpha_beta(
     mut alpha: i32,
     beta: i32,
     ply: i32,
-    nodes: &mut u64,
-    ordering: &mut Ordering,
+    state: &mut SearchState,
 ) -> i32 {
-    *nodes += 1;
+    if state.visit() {
+        return 0;
+    }
     let mut moves = board.legal_moves();
     if moves.is_empty() {
         return if board.in_check() { -MATE + ply } else { 0 };
     }
     if depth == 0 {
-        return quiescence(board, alpha, beta, nodes);
+        return quiescence(board, alpha, beta, state);
     }
 
     let ply_index = (ply as usize).min(MAX_PLY - 1);
     let mut scores = [0; MAX_MOVES];
     for (i, &mv) in moves.iter().enumerate() {
-        scores[i] = ordering.order_score(board, mv, ply_index);
+        scores[i] = state.ordering.order_score(board, mv, ply_index);
     }
 
     for i in 0..moves.len() {
@@ -178,14 +312,19 @@ fn alpha_beta(
         next.make_move(mv);
         // The child's window is ours flipped round: what is good for us
         // is bad for them.
-        let score = -alpha_beta(&next, depth - 1, -beta, -alpha, ply + 1, nodes, ordering);
+        let score = -alpha_beta(&next, depth - 1, -beta, -alpha, ply + 1, state);
+        if state.stopped {
+            return 0;
+        }
         if score >= beta {
             // Cutoff: this move is already too good, the opponent will
             // avoid this position. No need to try the other moves.
             // If it was a quiet move, remember it: it will probably be
             // good in other positions too.
             if is_quiet(mv) {
-                ordering.record_cutoff(board.side_to_move, mv, ply_index, depth);
+                state
+                    .ordering
+                    .record_cutoff(board.side_to_move, mv, ply_index, depth);
             }
             return beta;
         }
@@ -209,8 +348,10 @@ fn alpha_beta(
 /// Known simplification: when in check, standing pat isn't really
 /// allowed (the side to move must get out of check), and only captures
 /// are tried. Handling that properly can come later.
-fn quiescence(board: &Board, mut alpha: i32, beta: i32, nodes: &mut u64) -> i32 {
-    *nodes += 1;
+fn quiescence(board: &Board, mut alpha: i32, beta: i32, state: &mut SearchState) -> i32 {
+    if state.visit() {
+        return 0;
+    }
 
     let stand_pat = evaluate(board);
     if stand_pat >= beta {
@@ -232,7 +373,10 @@ fn quiescence(board: &Board, mut alpha: i32, beta: i32, nodes: &mut u64) -> i32 
         let mv = pick_best(&mut captures, &mut scores, i);
         let mut next = board.clone();
         next.make_move(mv);
-        let score = -quiescence(&next, -beta, -alpha, nodes);
+        let score = -quiescence(&next, -beta, -alpha, state);
+        if state.stopped {
+            return 0;
+        }
         if score >= beta {
             return beta;
         }
@@ -495,15 +639,15 @@ mod tests {
         // White to move, already a pawn up on material, nothing to take:
         // quiescence is just the evaluation.
         let quiet = Board::from_fen("4k3/8/8/8/8/8/4P3/4K3 w - - 0 1").unwrap();
-        let mut nodes = 0;
-        assert_eq!(quiescence(&quiet, -INFINITY, INFINITY, &mut nodes), evaluate(&quiet));
-        assert_eq!(nodes, 1);
+        let mut state = SearchState::new(None);
+        assert_eq!(quiescence(&quiet, -INFINITY, INFINITY, &mut state), evaluate(&quiet));
+        assert_eq!(state.nodes, 1);
         // Black just played ...Rxd4 and White can take back with the
         // pawn on c3, so the position is worth a rook to White, not
         // what the static evaluation says.
         let b = Board::from_fen("4k3/8/8/8/3r4/2P5/8/4K3 w - - 0 1").unwrap();
-        let mut nodes = 0;
-        let q = quiescence(&b, -INFINITY, INFINITY, &mut nodes);
+        let mut state = SearchState::new(None);
+        let q = quiescence(&b, -INFINITY, INFINITY, &mut state);
         assert!(q > evaluate(&b) + 400, "{q} vs {}", evaluate(&b));
     }
 

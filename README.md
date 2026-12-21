@@ -31,6 +31,16 @@ quit
 
 `perft N` prints the node count under each root move, then the total.
 
+`go` searches for the best move:
+
+```
+go depth 6
+go movetime 50
+go wtime 60000 btime 60000 winc 1000 binc 1000
+```
+
+Times are in milliseconds.
+
 ## Tests
 
 ```sh

@@ -1,18 +1,23 @@
 use std::io::{self, BufRead, Write};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use chess_engine::attacks;
 use chess_engine::board::Board;
 use chess_engine::eval;
 use chess_engine::perft::divide;
 use chess_engine::search;
+use chess_engine::time::TimeBudget;
+use chess_engine::types::Color;
 
 const HELP: &str = "\
 commands:
   position startpos [moves e2e4 ...]
   position fen <fen> [moves e2e4 ...]
   perft <depth>
-  go depth <n>  search n moves ahead, print the best move
+  go depth <n>      search n moves ahead, print the best move
+  go movetime <ms>  think for at most this long
+  go wtime <ms> btime <ms> [winc <ms>] [binc <ms>]
+                    think for a sensible share of the clock
   eval       show the static evaluation
   d          show the board
   quit";
@@ -25,6 +30,8 @@ fn main() {
     let stdin = io::stdin();
     for line in stdin.lock().lines() {
         let Ok(line) = line else { break };
+        // The GUI's clock is already running, so ours starts here too.
+        let received = Instant::now();
         let words: Vec<&str> = line.split_whitespace().collect();
         match words.as_slice() {
             [] => {}
@@ -38,9 +45,9 @@ fn main() {
                 Ok(depth) => run_perft(&board, depth),
                 Err(_) => println!("error: depth must be a number"),
             },
-            ["go", "depth", depth] => match depth.parse() {
-                Ok(depth) => run_search(&board, depth),
-                Err(_) => println!("error: depth must be a number"),
+            ["go", rest @ ..] => match parse_go(rest, board.side_to_move, received) {
+                Ok(limits) => run_search(&board, limits, received),
+                Err(e) => println!("error: {e}"),
             },
             ["eval"] => print_eval(&board),
             ["help"] => println!("{HELP}"),
@@ -87,16 +94,69 @@ fn run_perft(board: &Board, depth: u32) {
     eprintln!("time: {:.3}s, {nps} nodes/s", secs);
 }
 
-fn run_search(board: &Board, depth: u32) {
-    let start = Instant::now();
-    let result = search::search(board, depth);
+/// When a search should stop: at a depth, at a time, or whichever comes
+/// first.
+struct Limits {
+    depth: u32,
+    budget: Option<TimeBudget>,
+}
+
+/// Parses the arguments of a "go" command: pairs of a name and a number.
+fn parse_go(args: &[&str], side: Color, received: Instant) -> Result<Limits, String> {
+    let mut depth = None;
+    let mut move_time = None;
+    // Time left and increment, by color.
+    let mut left = [None; 2];
+    let mut increment = [Duration::ZERO; 2];
+
+    for pair in args.chunks(2) {
+        let [name, value] = pair else {
+            return Err(format!("{} needs a number", pair[0]));
+        };
+        let value: i64 = value
+            .parse()
+            .map_err(|_| format!("{name} must be a number"))?;
+        // Some GUIs send a negative clock when a player is out of time.
+        let time = Duration::from_millis(value.max(0) as u64);
+        match *name {
+            "depth" => depth = Some(value.clamp(1, search::MAX_DEPTH as i64) as u32),
+            "movetime" => move_time = Some(time),
+            "wtime" => left[Color::White.index()] = Some(time),
+            "btime" => left[Color::Black.index()] = Some(time),
+            "winc" => increment[Color::White.index()] = time,
+            "binc" => increment[Color::Black.index()] = time,
+            _ => return Err(format!("unknown go option {name}")),
+        }
+    }
+
+    let budget = match (move_time, left[side.index()]) {
+        (Some(time), _) => Some(TimeBudget::move_time(received, time)),
+        (None, Some(left)) => {
+            Some(TimeBudget::from_clock(received, left, increment[side.index()]))
+        }
+        (None, None) => None,
+    };
+    if depth.is_none() && budget.is_none() {
+        return Err("go needs a depth, a movetime or the side to move's clock".to_string());
+    }
+    Ok(Limits { depth: depth.unwrap_or(search::MAX_DEPTH), budget })
+}
+
+fn run_search(board: &Board, limits: Limits, start: Instant) {
+    let result = match limits.budget {
+        Some(budget) => search::search_timed(board, limits.depth, budget),
+        None => search::search(board, limits.depth),
+    };
     let ms = start.elapsed().as_millis();
 
     let score = match search::mate_in(result.score) {
         Some(n) => format!("mate {n}"),
         None => format!("cp {}", result.score),
     };
-    println!("info depth {depth} score {score} nodes {} time {ms}", result.nodes);
+    println!(
+        "info depth {} score {score} nodes {} time {ms}",
+        result.depth, result.nodes
+    );
     match result.best_move {
         Some(mv) => println!("bestmove {mv}"),
         None => println!("bestmove (none)"),
