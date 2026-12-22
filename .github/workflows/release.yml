@@ -1,0 +1,26 @@
+name: Release
+
+# Pushing a tag like v0.1.0 builds the engine and publishes it.
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: write
+
+jobs:
+  windows:
+    runs-on: windows-latest
+    defaults:
+      run:
+        shell: bash
+    env:
+      # So that it runs without the Visual C++ runtime installed.
+      RUSTFLAGS: -C target-feature=+crt-static
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v7
+      - run: cargo test --release
+      - run: cargo build --release
+      - run: cp target/release/mayfly.exe "mayfly-$GITHUB_REF_NAME-windows-x64.exe"
+      - run: gh release create "$GITHUB_REF_NAME" mayfly-*.exe --verify-tag --title "Mayfly $GITHUB_REF_NAME" --notes "First release. Download the exe and add it to your chess GUI as a UCI engine."
