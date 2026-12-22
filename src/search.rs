@@ -908,10 +908,13 @@ mod tests {
         // Qxd6 wins a pawn, but cxd6 then wins the queen. Without
         // quiescence a depth 1 search stops right after Qxd6 and takes.
         let fen = "4k3/2p5/3p4/8/8/8/3Q4/4K3 w - - 0 1";
+        let mut taken = Board::from_fen(fen).unwrap();
+        taken.make_move(taken.parse_move("d2d6").unwrap());
+        let pawn_up = -evaluate(&taken);
         for depth in 1..=3 {
             let (mv, score) = best(fen, depth);
             assert_ne!(mv, "d2d6", "depth {depth}");
-            assert!(score < 795, "depth {depth}: {score}");
+            assert!(score < pawn_up, "depth {depth}: {score}");
         }
     }
 

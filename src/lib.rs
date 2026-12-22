@@ -6,6 +6,7 @@ pub mod fen;
 pub mod movegen;
 pub mod moves;
 pub mod perft;
+pub mod psqt;
 pub mod search;
 pub mod time;
 pub mod tt;

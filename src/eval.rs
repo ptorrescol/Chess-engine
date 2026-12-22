@@ -1,8 +1,8 @@
 //! Static evaluation: how good a position looks without searching.
 //!
-//! This is the baseline version: material plus piece-square tables. The
-//! values are Tomasz Michniewski's "Simplified Evaluation Function" from
-//! the Chess Programming Wiki, a well known starting set.
+//! The base is what every piece is worth on its square, early in the game
+//! and late (see `psqt`). The board keeps those sums up to date as pieces
+//! move, so here they only have to be blended.
 //!
 //! On top of that there is a "mop-up" bonus for mating a lone king. A
 //! mate with king and rook can be sixteen moves away, much further than
@@ -14,147 +14,12 @@
 //! move is better. That is what a negamax search wants.
 
 use crate::board::Board;
-use crate::types::{Color, PieceKind, Square};
+use crate::psqt::{MAX_PHASE, Score, material, piece_score};
+use crate::types::{Color, Piece, PieceKind, Square};
 
-/// Material value of each piece kind, indexed by `PieceKind::index()`.
-/// The king gets 0: both sides always have one, so it cancels out.
+/// Rough piece values for deciding which captures to try first, indexed
+/// by `PieceKind::index()`. The evaluation has its own, see `psqt`.
 pub const PIECE_VALUES: [i32; 6] = [100, 320, 330, 500, 900, 0];
-
-// Piece-square tables.
-//
-// Each table is written the way you'd look at the board from white's side:
-// the first row is rank 8, the last row is rank 1, files a..h left to right.
-// Our squares are numbered a1 = 0 ... h8 = 63, so the first row of the
-// table (rank 8) holds squares 56..63. `table_index` handles the flip.
-
-#[rustfmt::skip]
-const PAWN_TABLE: [i32; 64] = [
-     0,   0,   0,   0,   0,   0,   0,   0,
-    50,  50,  50,  50,  50,  50,  50,  50,
-    10,  10,  20,  30,  30,  20,  10,  10,
-     5,   5,  10,  25,  25,  10,   5,   5,
-     0,   0,   0,  20,  20,   0,   0,   0,
-     5,  -5, -10,   0,   0, -10,  -5,   5,
-     5,  10,  10, -20, -20,  10,  10,   5,
-     0,   0,   0,   0,   0,   0,   0,   0,
-];
-
-#[rustfmt::skip]
-const KNIGHT_TABLE: [i32; 64] = [
-   -50, -40, -30, -30, -30, -30, -40, -50,
-   -40, -20,   0,   0,   0,   0, -20, -40,
-   -30,   0,  10,  15,  15,  10,   0, -30,
-   -30,   5,  15,  20,  20,  15,   5, -30,
-   -30,   0,  15,  20,  20,  15,   0, -30,
-   -30,   5,  10,  15,  15,  10,   5, -30,
-   -40, -20,   0,   5,   5,   0, -20, -40,
-   -50, -40, -30, -30, -30, -30, -40, -50,
-];
-
-#[rustfmt::skip]
-const BISHOP_TABLE: [i32; 64] = [
-   -20, -10, -10, -10, -10, -10, -10, -20,
-   -10,   0,   0,   0,   0,   0,   0, -10,
-   -10,   0,   5,  10,  10,   5,   0, -10,
-   -10,   5,   5,  10,  10,   5,   5, -10,
-   -10,   0,  10,  10,  10,  10,   0, -10,
-   -10,  10,  10,  10,  10,  10,  10, -10,
-   -10,   5,   0,   0,   0,   0,   5, -10,
-   -20, -10, -10, -10, -10, -10, -10, -20,
-];
-
-#[rustfmt::skip]
-const ROOK_TABLE: [i32; 64] = [
-     0,   0,   0,   0,   0,   0,   0,   0,
-     5,  10,  10,  10,  10,  10,  10,   5,
-    -5,   0,   0,   0,   0,   0,   0,  -5,
-    -5,   0,   0,   0,   0,   0,   0,  -5,
-    -5,   0,   0,   0,   0,   0,   0,  -5,
-    -5,   0,   0,   0,   0,   0,   0,  -5,
-    -5,   0,   0,   0,   0,   0,   0,  -5,
-     0,   0,   0,   5,   5,   0,   0,   0,
-];
-
-#[rustfmt::skip]
-const QUEEN_TABLE: [i32; 64] = [
-   -20, -10, -10,  -5,  -5, -10, -10, -20,
-   -10,   0,   0,   0,   0,   0,   0, -10,
-   -10,   0,   5,   5,   5,   5,   0, -10,
-    -5,   0,   5,   5,   5,   5,   0,  -5,
-     0,   0,   5,   5,   5,   5,   0,  -5,
-   -10,   5,   5,   5,   5,   5,   0, -10,
-   -10,   0,   5,   0,   0,   0,   0, -10,
-   -20, -10, -10,  -5,  -5, -10, -10, -20,
-];
-
-/// Middlegame king: stay behind the pawns, ideally castled.
-#[rustfmt::skip]
-const KING_MIDDLEGAME_TABLE: [i32; 64] = [
-   -30, -40, -40, -50, -50, -40, -40, -30,
-   -30, -40, -40, -50, -50, -40, -40, -30,
-   -30, -40, -40, -50, -50, -40, -40, -30,
-   -30, -40, -40, -50, -50, -40, -40, -30,
-   -20, -30, -30, -40, -40, -30, -30, -20,
-   -10, -20, -20, -20, -20, -20, -20, -10,
-    20,  20,   0,   0,   0,   0,  20,  20,
-    20,  30,  10,   0,   0,  10,  30,  20,
-];
-
-/// Endgame king: few attackers left, so walk to the centre and fight.
-#[rustfmt::skip]
-const KING_ENDGAME_TABLE: [i32; 64] = [
-   -50, -40, -30, -20, -20, -30, -40, -50,
-   -30, -20, -10,   0,   0, -10, -20, -30,
-   -30, -10,  20,  30,  30,  20, -10, -30,
-   -30, -10,  30,  40,  40,  30, -10, -30,
-   -30, -10,  30,  40,  40,  30, -10, -30,
-   -30, -10,  20,  30,  30,  20, -10, -30,
-   -30, -30,   0,   0,   0,   0, -30, -30,
-   -50, -30, -30, -30, -30, -30, -30, -50,
-];
-
-/// Where to look up a piece of `color` standing on `sq`.
-///
-/// For white, rank 1 is the last row of the table, so we flip the rank
-/// (`^ 56` turns rank r into rank 7 - r and keeps the file). For black we
-/// use the square as is: that is the same as mirroring the table top to
-/// bottom, so a black pawn on e7 reads the same entry as a white pawn on e2.
-fn table_index(color: Color, sq: Square) -> usize {
-    match color {
-        Color::White => sq.index() ^ 56,
-        Color::Black => sq.index(),
-    }
-}
-
-/// The piece-square bonus for one piece.
-fn pst_value(kind: PieceKind, color: Color, sq: Square, endgame: bool) -> i32 {
-    let table = match kind {
-        PieceKind::Pawn => &PAWN_TABLE,
-        PieceKind::Knight => &KNIGHT_TABLE,
-        PieceKind::Bishop => &BISHOP_TABLE,
-        PieceKind::Rook => &ROOK_TABLE,
-        PieceKind::Queen => &QUEEN_TABLE,
-        PieceKind::King if endgame => &KING_ENDGAME_TABLE,
-        PieceKind::King => &KING_MIDDLEGAME_TABLE,
-    };
-    table[table_index(color, sq)]
-}
-
-/// Michniewski's endgame rule: we are in the endgame when neither side has
-/// a queen, or every side that still has a queen has at most one minor
-/// piece besides it (no rooks, no second queen).
-pub fn is_endgame(board: &Board) -> bool {
-    Color::ALL.iter().all(|&color| {
-        let queens = board.pieces(color, PieceKind::Queen).count();
-        if queens == 0 {
-            return true;
-        }
-        let rooks = board.pieces(color, PieceKind::Rook).count();
-        let minors = board.pieces(color, PieceKind::Knight).count()
-            + board.pieces(color, PieceKind::Bishop).count();
-        queens == 1 && rooks == 0 && minors <= 1
-    })
-}
 
 /// Mop-up points for each step the lone king is away from the centre.
 const MOP_UP_EDGE: i32 = 10;
@@ -192,47 +57,50 @@ fn distance(a: Square, b: Square) -> i32 {
     (a.file().abs_diff(b.file()) + a.rank().abs_diff(b.rank())) as i32
 }
 
-/// The parts of the evaluation, kept apart so the `eval` command can show
-/// where the score comes from. Index 0 is white, 1 is black.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub struct EvalParts {
-    pub material: [i32; 2],
-    pub pst: [i32; 2],
-    pub mop_up: [i32; 2],
-    pub endgame: bool,
-}
-
-impl EvalParts {
-    /// Total from white's point of view.
-    pub fn white_score(&self) -> i32 {
-        let total = |side: usize| self.material[side] + self.pst[side] + self.mop_up[side];
-        total(0) - total(1)
-    }
-}
-
-pub fn eval_parts(board: &Board) -> EvalParts {
-    let endgame = is_endgame(board);
-    let mut parts = EvalParts { endgame, ..EvalParts::default() };
-
-    for color in Color::ALL {
-        for kind in PieceKind::ALL {
-            for sq in board.pieces(color, kind) {
-                parts.material[color.index()] += PIECE_VALUES[kind.index()];
-                parts.pst[color.index()] += pst_value(kind, color, sq, endgame);
-            }
-        }
-        parts.mop_up[color.index()] = mop_up(board, color);
-    }
-    parts
+/// The phase used for blending: `MAX_PHASE` is all middlegame, 0 is all
+/// endgame.
+fn phase(board: &Board) -> i32 {
+    board.phase().min(MAX_PHASE)
 }
 
 /// The score of the position from the side to move's point of view.
 pub fn evaluate(board: &Board) -> i32 {
-    let score = eval_parts(board).white_score();
+    let score = board.piece_scores().taper(phase(board))
+        + mop_up(board, Color::White)
+        - mop_up(board, Color::Black);
     match board.side_to_move {
         Color::White => score,
         Color::Black => -score,
     }
+}
+
+/// The parts of the evaluation, kept apart so the `eval` command can show
+/// where the score comes from. Index 0 is white, 1 is black, and both are
+/// from their own point of view.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct EvalParts {
+    pub material: [Score; 2],
+    pub squares: [Score; 2],
+    pub mop_up: [i32; 2],
+    pub phase: i32,
+}
+
+/// Works everything out from scratch, which `evaluate` avoids.
+pub fn eval_parts(board: &Board) -> EvalParts {
+    let mut parts = EvalParts { phase: phase(board), ..EvalParts::default() };
+    for color in Color::ALL {
+        let side = color.index();
+        for kind in PieceKind::ALL {
+            for sq in board.pieces(color, kind) {
+                let score = piece_score(Piece::new(color, kind), sq);
+                let score = if color == Color::White { score } else { -score };
+                parts.material[side] += material(kind);
+                parts.squares[side] += score - material(kind);
+            }
+        }
+        parts.mop_up[side] = mop_up(board, color);
+    }
+    parts
 }
 
 #[cfg(test)]
@@ -323,20 +191,43 @@ mod tests {
     }
 
     #[test]
-    fn king_table_switches_in_the_endgame() {
-        // All pieces still on: middlegame.
-        let castled = "r1bq1rk1/pppp1ppp/2n2n2/2b1p3/2B1P3/2N2N2/PPPP1PPP/R1BQ1RK1 w - - 0 1";
-        assert!(!is_endgame(&Board::from_fen(castled).unwrap()));
-
-        // Kings and pawns only: endgame table, the central king is better.
+    fn king_belongs_in_the_centre_only_late() {
+        // Everything on the board: castled is better than e4.
+        let castled = "rnbq1rk1/pppppppp/5n2/2b5/2B5/5N2/PPPPPPPP/RNBQ1RK1 w - - 0 1";
+        let central = "rnbq1rk1/pppppppp/5n2/2b5/2B1K3/5N2/PPPPPPPP/RNBQ1R2 w - - 0 1";
+        assert!(eval_fen(castled) > eval_fen(central));
+        // Kings and pawns only: the other way round.
         let corner = "4k3/pppp4/8/8/8/8/PPPP4/7K w - - 0 1";
         let central = "4k3/pppp4/8/8/3K4/8/PPPP4/8 w - - 0 1";
-        assert!(is_endgame(&Board::from_fen(corner).unwrap()));
         assert!(eval_fen(central) > eval_fen(corner));
+    }
 
-        // Queen plus one minor still counts as endgame; queen plus rook does not.
-        assert!(is_endgame(&Board::from_fen("4k3/8/8/8/8/8/8/2NQK3 w - - 0 1").unwrap()));
-        assert!(!is_endgame(&Board::from_fen("4k3/8/8/8/8/8/8/R2QK3 w - - 0 1").unwrap()));
+    #[test]
+    fn phase_follows_the_pieces() {
+        let phase = |fen: &str| phase(&Board::from_fen(fen).unwrap());
+        assert_eq!(phase("rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1"), MAX_PHASE);
+        assert_eq!(phase("4k3/pppp4/8/8/8/8/PPPP4/4K3 w - - 0 1"), 0);
+        assert_eq!(phase("3qk3/8/8/8/8/8/8/2RQK1N1 w - - 0 1"), 4 + 4 + 2 + 1);
+        // Two extra queens don't make it more than a middlegame.
+        assert_eq!(phase("rnbqkbnr/8/8/8/8/8/8/RNBQKBNR w KQkq - 0 1"), MAX_PHASE);
+        assert_eq!(phase("rnbqkbnr/8/8/8/8/8/QQ6/RNBQKBNR w KQkq - 0 1"), MAX_PHASE);
+    }
+
+    #[test]
+    fn running_totals_match_a_fresh_count() {
+        // Castling, captures, en passant and a promotion on the way.
+        let line = "e2e4 g8f6 e4e5 d7d5 e5d6 g7g6 d6c7 f8g7 g1f3 e8g8 c7b8q a8b8 f1e2 b8a8 e1g1";
+        let mut board = Board::startpos();
+        for text in line.split_whitespace() {
+            board.make_move(board.parse_move(text).unwrap());
+            let fresh = Board::from_fen(&board.to_fen()).unwrap();
+            assert_eq!(board.piece_scores(), fresh.piece_scores(), "after {text}");
+            assert_eq!(board.phase(), fresh.phase(), "after {text}");
+            // And `eval_parts` adds up to the same.
+            let parts = eval_parts(&board);
+            let total = |side: usize| parts.material[side] + parts.squares[side];
+            assert_eq!(total(0) - total(1), board.piece_scores(), "after {text}");
+        }
     }
 
     #[test]

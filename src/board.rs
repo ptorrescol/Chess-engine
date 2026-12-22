@@ -4,6 +4,7 @@
 use std::fmt;
 
 use crate::bitboard::Bitboard;
+use crate::psqt::{PHASE_WEIGHTS, Score, piece_score};
 use crate::types::{Color, Piece, PieceKind, Square};
 use crate::zobrist::piece_key;
 
@@ -57,6 +58,12 @@ pub struct Board {
     mailbox: [Option<Piece>; 64],
     /// The pieces' part of the position's hash, see `zobrist`.
     pieces_key: u64,
+    /// Sum of what all the pieces are worth on their squares, white minus
+    /// black, see `psqt`. Kept up to date so the evaluation doesn't have
+    /// to go over the board.
+    piece_scores: Score,
+    /// How many pieces are left, for blending the two halves of a score.
+    phase: i32,
 
     pub side_to_move: Color,
     pub castling: CastlingRights,
@@ -76,6 +83,8 @@ impl Board {
             colors: [Bitboard::EMPTY; 2],
             mailbox: [None; 64],
             pieces_key: 0,
+            piece_scores: Score::ZERO,
+            phase: 0,
             side_to_move: Color::White,
             castling: CastlingRights::NONE,
             en_passant: None,
@@ -106,6 +115,8 @@ impl Board {
         self.colors[piece.color.index()].set(sq);
         self.mailbox[sq.index()] = Some(piece);
         self.pieces_key ^= piece_key(piece, sq);
+        self.piece_scores += piece_score(piece, sq);
+        self.phase += PHASE_WEIGHTS[piece.kind.index()];
     }
 
     /// Removes and returns whatever is on the square.
@@ -114,11 +125,23 @@ impl Board {
         self.pieces[piece.kind.index()].clear(sq);
         self.colors[piece.color.index()].clear(sq);
         self.pieces_key ^= piece_key(piece, sq);
+        self.piece_scores -= piece_score(piece, sq);
+        self.phase -= PHASE_WEIGHTS[piece.kind.index()];
         Some(piece)
     }
 
     pub(crate) fn pieces_key(&self) -> u64 {
         self.pieces_key
+    }
+
+    pub fn piece_scores(&self) -> Score {
+        self.piece_scores
+    }
+
+    /// `MAX_PHASE` with all the pieces on the board, 0 with only kings
+    /// and pawns. Early promotions can take it above the maximum.
+    pub fn phase(&self) -> i32 {
+        self.phase
     }
 
     pub fn piece_on(&self, sq: Square) -> Option<Piece> {

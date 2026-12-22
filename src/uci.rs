@@ -29,6 +29,7 @@ use crate::attacks;
 use crate::board::Board;
 use crate::eval;
 use crate::perft::divide;
+use crate::psqt::{MAX_PHASE, Score};
 use crate::search::{self, Limits, SearchResult};
 use crate::time::TimeBudget;
 use crate::tt::{self, TranspositionTable};
@@ -341,12 +342,21 @@ fn run_perft(board: &Board, depth: u32) {
 
 fn print_eval(board: &Board) {
     let parts = eval::eval_parts(board);
-    println!("             white   black");
-    println!("material   {:7} {:7}", parts.material[0], parts.material[1]);
-    println!("squares    {:7} {:7}", parts.pst[0], parts.pst[1]);
-    println!("mop-up     {:7} {:7}", parts.mop_up[0], parts.mop_up[1]);
-    println!("phase: {}", if parts.endgame { "endgame" } else { "middlegame" });
-    println!("score (white's view): {}", parts.white_score());
+    let row = |name: &str, [white, black]: [Score; 2]| {
+        println!(
+            "{name:<10} {:7} {:7}   {:7} {:7}",
+            white.middlegame(),
+            white.endgame(),
+            black.middlegame(),
+            black.endgame()
+        );
+    };
+    println!("              white             black");
+    println!("           opening  ending   opening  ending");
+    row("material", parts.material);
+    row("squares", parts.squares);
+    println!("mop-up     {:15}   {:15}", parts.mop_up[0], parts.mop_up[1]);
+    println!("phase: {} of {MAX_PHASE} (0 is all endgame)", parts.phase);
     println!("score (side to move): {}", eval::evaluate(board));
 }
 
