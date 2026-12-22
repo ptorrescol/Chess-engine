@@ -3,6 +3,7 @@ pub mod bitboard;
 pub mod board;
 pub mod eval;
 pub mod fen;
+pub mod king;
 pub mod mobility;
 pub mod movegen;
 pub mod moves;

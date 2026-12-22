@@ -5,11 +5,12 @@
 //! move, so here they only have to be blended.
 //!
 //! Then there is the pawn structure (see `pawns`), how freely the pieces
-//! can move (see `mobility`), a few bonuses for pieces that work well with
-//! what is around them, and a "mop-up" bonus for mating a lone king. A
-//! mate with king and rook can be sixteen moves away, much further than
-//! the search sees, and until then every position is just "a rook up".
-//! The bonus makes the steps on the way there count as progress.
+//! can move (see `mobility`), how safe the kings are (see `king`), a few
+//! bonuses for pieces that work well with what is around them, and a
+//! "mop-up" bonus for mating a lone king. A mate with king and rook can be
+//! sixteen moves away, much further than the search sees, and until then
+//! every position is just "a rook up". The bonus makes the steps on the way
+//! there count as progress.
 //!
 //! Scores are in centipawns (100 = one pawn). `evaluate` returns the score
 //! from the point of view of the side to move: positive means the side to
@@ -17,6 +18,7 @@
 
 use crate::bitboard::Bitboard;
 use crate::board::Board;
+use crate::king::pawn_cover;
 use crate::mobility::mobility;
 use crate::pawns::pawn_structure;
 use crate::psqt::{MAX_PHASE, Score, material, piece_score};
@@ -28,14 +30,14 @@ pub const PIECE_VALUES: [i32; 6] = [100, 320, 330, 500, 900, 0];
 
 /// For having both bishops. Each can only ever reach half the squares, but
 /// together they cover the whole board.
-const BISHOP_PAIR: Score = Score::new(28, 52);
+const BISHOP_PAIR: Score = Score::new(28, 53);
 
 /// For every rook on a file without any pawns, where nothing is in its way.
 const ROOK_OPEN_FILE: Score = Score::new(35, 0);
 
 /// For every rook on a file with only enemy pawns: it isn't blocked by its
 /// own, and has something to attack.
-const ROOK_HALF_OPEN_FILE: Score = Score::new(13, 20);
+const ROOK_HALF_OPEN_FILE: Score = Score::new(12, 22);
 
 /// The bishop pair and rooks on open files.
 fn piece_bonuses(board: &Board, color: Color) -> Score {
@@ -104,8 +106,9 @@ fn phase(board: &Board) -> i32 {
 pub fn evaluate(board: &Board) -> i32 {
     let pawns = pawn_structure(board, Color::White) - pawn_structure(board, Color::Black);
     let moves = mobility(board, Color::White) - mobility(board, Color::Black);
+    let kings = pawn_cover(board, Color::White) - pawn_cover(board, Color::Black);
     let bonuses = piece_bonuses(board, Color::White) - piece_bonuses(board, Color::Black);
-    let score = (board.piece_scores() + pawns + moves + bonuses).taper(phase(board))
+    let score = (board.piece_scores() + pawns + moves + kings + bonuses).taper(phase(board))
         + mop_up(board, Color::White)
         - mop_up(board, Color::Black);
     match board.side_to_move {
@@ -123,6 +126,7 @@ pub struct EvalParts {
     pub squares: [Score; 2],
     pub pawns: [Score; 2],
     pub mobility: [Score; 2],
+    pub pawn_cover: [Score; 2],
     pub bonuses: [Score; 2],
     pub mop_up: [i32; 2],
     pub phase: i32,
@@ -143,6 +147,7 @@ pub fn eval_parts(board: &Board) -> EvalParts {
         }
         parts.pawns[side] = pawn_structure(board, color);
         parts.mobility[side] = mobility(board, color);
+        parts.pawn_cover[side] = pawn_cover(board, color);
         parts.bonuses[side] = piece_bonuses(board, color);
         parts.mop_up[side] = mop_up(board, color);
     }

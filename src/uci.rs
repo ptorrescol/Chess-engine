@@ -357,6 +357,7 @@ fn print_eval(board: &Board) {
     row("squares", parts.squares);
     row("pawns", parts.pawns);
     row("mobility", parts.mobility);
+    row("cover", parts.pawn_cover);
     row("bonuses", parts.bonuses);
     println!("mop-up     {:15}   {:15}", parts.mop_up[0], parts.mop_up[1]);
     println!("phase: {} of {MAX_PHASE} (0 is all endgame)", parts.phase);
