@@ -2,8 +2,10 @@
 name = "mayfly"
 version = "0.1.0"
 edition = "2024"
+rust-version = "1.88"
 description = "A UCI chess engine written in Rust"
 license = "MIT"
+repository = "https://github.com/ptorrescol/Mayfly"
 
 [dependencies]
 
