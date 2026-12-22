@@ -64,6 +64,10 @@
 //! after all. This is a gamble like null-move pruning: a move that only
 //! turns out well a few moves later can be missed. But the time saved
 //! lets the whole search go deeper.
+//!
+//! Reverse futility pruning: near the end of the search, a side that is
+//! far ahead of what the opponent will allow is not going to lose all of
+//! it in the few moves left. So the position is skipped right away.
 
 use std::sync::atomic::{self, AtomicBool};
 use std::time::Duration;
@@ -104,6 +108,12 @@ const NULL_MOVE_MIN_DEPTH: u32 = 3;
 
 /// How much shallower than a real move a pass is searched.
 const NULL_MOVE_REDUCTION: u32 = 2;
+
+/// Reverse futility pruning is used up to this many plies above the leaves.
+const REVERSE_FUTILITY_MAX_DEPTH: u32 = 4;
+
+/// How far ahead a side has to be for that, for every ply still to go.
+const REVERSE_FUTILITY_MARGIN: i32 = 100;
 
 /// Late move reductions start this many plies above the leaves.
 const LMR_MIN_DEPTH: u32 = 3;
@@ -545,6 +555,21 @@ fn alpha_beta(
     }
 
     let in_check = board.in_check();
+    // In check the evaluation says little, so there it isn't used.
+    let eval = if in_check { -INFINITY } else { evaluate(board) };
+
+    // Reverse futility, see the top of the file. Not when the exact score
+    // is wanted, when mates are involved, or in pawn endings, where having
+    // to move can cost everything.
+    if depth <= REVERSE_FUTILITY_MAX_DEPTH
+        && beta - alpha == 1
+        && beta.abs() < MATE_THRESHOLD
+        && !in_check
+        && board.has_pieces(board.side_to_move)
+        && eval - REVERSE_FUTILITY_MARGIN * depth as i32 >= beta
+    {
+        return beta;
+    }
 
     // Null move, see the top of the file. Not worth a try unless the
     // position already looks good enough. When the fifty-move rule is
@@ -554,7 +579,7 @@ fn alpha_beta(
         && board.halfmove_clock < TT_MAX_CLOCK
         && board.has_pieces(board.side_to_move)
         && !in_check
-        && evaluate(board) >= beta
+        && eval >= beta
     {
         let mut next = board.clone();
         next.pass();
