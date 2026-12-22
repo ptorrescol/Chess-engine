@@ -355,6 +355,7 @@ fn print_eval(board: &Board) {
     println!("           opening  ending   opening  ending");
     row("material", parts.material);
     row("squares", parts.squares);
+    row("pawns", parts.pawns);
     println!("mop-up     {:15}   {:15}", parts.mop_up[0], parts.mop_up[1]);
     println!("phase: {} of {MAX_PHASE} (0 is all endgame)", parts.phase);
     println!("score (side to move): {}", eval::evaluate(board));

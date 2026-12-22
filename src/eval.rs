@@ -4,7 +4,7 @@
 //! and late (see `psqt`). The board keeps those sums up to date as pieces
 //! move, so here they only have to be blended.
 //!
-//! On top of that there is a "mop-up" bonus for mating a lone king. A
+//! Then there is the pawn structure (see `pawns`), and a "mop-up" bonus for mating a lone king. A
 //! mate with king and rook can be sixteen moves away, much further than
 //! the search sees, and until then every position is just "a rook up".
 //! The bonus makes the steps on the way there count as progress.
@@ -14,6 +14,7 @@
 //! move is better. That is what a negamax search wants.
 
 use crate::board::Board;
+use crate::pawns::pawn_structure;
 use crate::psqt::{MAX_PHASE, Score, material, piece_score};
 use crate::types::{Color, Piece, PieceKind, Square};
 
@@ -65,7 +66,8 @@ fn phase(board: &Board) -> i32 {
 
 /// The score of the position from the side to move's point of view.
 pub fn evaluate(board: &Board) -> i32 {
-    let score = board.piece_scores().taper(phase(board))
+    let pawns = pawn_structure(board, Color::White) - pawn_structure(board, Color::Black);
+    let score = (board.piece_scores() + pawns).taper(phase(board))
         + mop_up(board, Color::White)
         - mop_up(board, Color::Black);
     match board.side_to_move {
@@ -81,6 +83,7 @@ pub fn evaluate(board: &Board) -> i32 {
 pub struct EvalParts {
     pub material: [Score; 2],
     pub squares: [Score; 2],
+    pub pawns: [Score; 2],
     pub mop_up: [i32; 2],
     pub phase: i32,
 }
@@ -98,6 +101,7 @@ pub fn eval_parts(board: &Board) -> EvalParts {
                 parts.squares[side] += score - material(kind);
             }
         }
+        parts.pawns[side] = pawn_structure(board, color);
         parts.mop_up[side] = mop_up(board, color);
     }
     parts

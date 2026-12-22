@@ -5,6 +5,7 @@ pub mod eval;
 pub mod fen;
 pub mod movegen;
 pub mod moves;
+pub mod pawns;
 pub mod perft;
 pub mod psqt;
 pub mod search;
