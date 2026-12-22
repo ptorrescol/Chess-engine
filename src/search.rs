@@ -68,6 +68,10 @@
 //! Reverse futility pruning: near the end of the search, a side that is
 //! far ahead of what the opponent will allow is not going to lose all of
 //! it in the few moves left. So the position is skipped right away.
+//!
+//! Futility pruning is the same idea from the other side: near the end of
+//! the search, a side that is far behind won't catch up with a quiet move.
+//! So only captures, promotions and checks are tried, plus the first move.
 
 use std::sync::atomic::{self, AtomicBool};
 use std::time::Duration;
@@ -114,6 +118,14 @@ const REVERSE_FUTILITY_MAX_DEPTH: u32 = 4;
 
 /// How far ahead a side has to be for that, for every ply still to go.
 const REVERSE_FUTILITY_MARGIN: i32 = 100;
+
+/// Futility pruning is used up to this many plies above the leaves.
+const FUTILITY_MAX_DEPTH: u32 = 3;
+
+/// How far behind a side has to be for that: a fixed part, and more for
+/// every ply still to go.
+const FUTILITY_BASE: i32 = 100;
+const FUTILITY_MARGIN: i32 = 100;
 
 /// Late move reductions start this many plies above the leaves.
 const LMR_MIN_DEPTH: u32 = 3;
@@ -612,11 +624,21 @@ fn alpha_beta(
         };
     }
 
+    // Futility, see the top of the file. When being mated is all there is
+    // to improve on, every move counts.
+    let futile = depth <= FUTILITY_MAX_DEPTH
+        && !in_check
+        && alpha.abs() < MATE_THRESHOLD
+        && eval + FUTILITY_BASE + FUTILITY_MARGIN * depth as i32 <= alpha;
+
     let mut best_move = None;
     for i in 0..moves.len() {
         let mv = pick_best(&mut moves, &mut scores, i);
         let mut next = board.clone();
         next.make_move(mv);
+        if futile && i > 0 && is_quiet(mv) && !next.in_check() {
+            continue;
+        }
         // The child's window is ours flipped round: what is good for us
         // is bad for them. After the first move, start by asking only
         // whether this one beats alpha.
@@ -1071,13 +1093,14 @@ mod tests {
     }
 
     #[test]
-    fn passing_and_reducing_cut_nodes() {
-        // Depth 6 takes about 66 thousand nodes. Without null moves it's
-        // about 102 thousand, without late move reductions about 126.
+    fn pruning_cuts_nodes() {
+        // Depth 6 takes about 36 thousand nodes. Without null moves it's
+        // about 71 thousand, without late move reductions 53, and without
+        // either half of futility pruning 44.
         let b = Board::from_fen("r2q1rk1/pp2bppp/2n1bn2/3p4/3N4/2N1B3/PPP1BPPP/R2Q1RK1 w - - 0 1")
             .unwrap();
         let r = search(&b, 6);
-        assert!(r.nodes < 80_000, "{}", r.nodes);
+        assert!(r.nodes < 42_000, "{}", r.nodes);
     }
 
     /// Plays `moves` from `fen`; returns the final position and the keys
