@@ -26,14 +26,14 @@ pub const PIECE_VALUES: [i32; 6] = [100, 320, 330, 500, 900, 0];
 
 /// For having both bishops. Each can only ever reach half the squares, but
 /// together they cover the whole board.
-const BISHOP_PAIR: Score = Score::new(25, 45);
+const BISHOP_PAIR: Score = Score::new(28, 50);
 
 /// For every rook on a file without any pawns, where nothing is in its way.
-const ROOK_OPEN_FILE: Score = Score::new(25, 12);
+const ROOK_OPEN_FILE: Score = Score::new(36, 5);
 
 /// For every rook on a file with only enemy pawns: it isn't blocked by its
 /// own, and has something to attack.
-const ROOK_HALF_OPEN_FILE: Score = Score::new(12, 8);
+const ROOK_HALF_OPEN_FILE: Score = Score::new(14, 22);
 
 /// The bishop pair and rooks on open files.
 fn piece_bonuses(board: &Board, color: Color) -> Score {
