@@ -991,8 +991,8 @@ mod tests {
 
     #[test]
     fn passing_and_reducing_cut_nodes() {
-        // Depth 6 takes about 56 thousand nodes. Without null moves it's
-        // about 114 thousand, without late move reductions about 96.
+        // Depth 6 takes about 66 thousand nodes. Without null moves it's
+        // about 102 thousand, without late move reductions about 126.
         let b = Board::from_fen("r2q1rk1/pp2bppp/2n1bn2/3p4/3N4/2N1B3/PPP1BPPP/R2Q1RK1 w - - 0 1")
             .unwrap();
         let r = search(&b, 6);

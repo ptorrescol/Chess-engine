@@ -21,19 +21,19 @@ use crate::types::{Color, PieceKind, Square};
 /// piece-square tables already reward advanced pawns, this is on top.
 const PASSED: [Score; 8] = [
     Score::ZERO,
-    Score::new(1, 5),
-    Score::new(-2, 11),
-    Score::new(0, 35),
-    Score::new(7, 64),
-    Score::new(26, 77),
-    Score::new(31, 77),
+    Score::new(0, 5),
+    Score::new(-3, 11),
+    Score::new(-2, 38),
+    Score::new(4, 71),
+    Score::new(25, 89),
+    Score::new(29, 87),
     Score::ZERO,
 ];
 
 /// For every pawn with another one of its own in front of it.
-const DOUBLED: Score = Score::new(-6, -22);
+const DOUBLED: Score = Score::new(-6, -23);
 
-const ISOLATED: Score = Score::new(-14, -6);
+const ISOLATED: Score = Score::new(-15, -6);
 
 /// The pawn structure of `color`, from its own point of view.
 ///
