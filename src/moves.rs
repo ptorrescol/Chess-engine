@@ -31,7 +31,11 @@ impl Move {
 
     /// A promotion to `kind` (knight, bishop, rook or queen).
     pub fn promotion(from: Square, to: Square, kind: PieceKind, capture: bool) -> Move {
-        let base = if capture { Self::PROMOTION_CAPTURE } else { Self::PROMOTION };
+        let base = if capture {
+            Self::PROMOTION_CAPTURE
+        } else {
+            Self::PROMOTION
+        };
         let piece = kind.index() as u16 - PieceKind::Knight.index() as u16;
         Move::new(from, to, base | piece)
     }
@@ -114,7 +118,10 @@ pub struct MoveList {
 
 impl MoveList {
     pub fn new() -> MoveList {
-        MoveList { moves: [Move::default(); MAX_MOVES], len: 0 }
+        MoveList {
+            moves: [Move::default(); MAX_MOVES],
+            len: 0,
+        }
     }
 
     pub fn push(&mut self, mv: Move) {
@@ -205,7 +212,10 @@ mod tests {
         assert!(Move::new(sq("e5"), sq("d6"), Move::EN_PASSANT).is_en_passant());
         assert!(Move::new(sq("e1"), sq("g1"), Move::KING_CASTLE).is_castle());
         assert!(Move::new(sq("e1"), sq("c1"), Move::QUEEN_CASTLE).is_castle());
-        assert_eq!(Move::new(sq("e1"), sq("g1"), Move::KING_CASTLE).promoted_to(), None);
+        assert_eq!(
+            Move::new(sq("e1"), sq("g1"), Move::KING_CASTLE).promoted_to(),
+            None
+        );
     }
 
     #[test]

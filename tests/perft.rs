@@ -64,7 +64,12 @@ fn check(max_nodes: u64) {
                 break;
             }
             let depth = i as u32 + 1;
-            assert_eq!(perft(&board, depth), expected, "{} at depth {depth}", case.name);
+            assert_eq!(
+                perft(&board, depth),
+                expected,
+                "{} at depth {depth}",
+                case.name
+            );
         }
     }
 }

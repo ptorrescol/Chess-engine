@@ -45,7 +45,11 @@ pub fn pawn_cover(board: &Board, color: Color) -> Score {
     for file in middle - 1..=middle + 1 {
         let file = Bitboard::file(file);
         if (file & ours).is_empty() {
-            score += if (file & theirs).is_empty() { KING_OPEN_FILE } else { KING_HALF_OPEN_FILE };
+            score += if (file & theirs).is_empty() {
+                KING_OPEN_FILE
+            } else {
+                KING_HALF_OPEN_FILE
+            };
         }
     }
     score
@@ -73,7 +77,10 @@ mod tests {
     fn open_files_at_the_king() {
         // No pawns on g, only a black one on f.
         let fen = "6k1/5p1p/8/8/8/8/7P/6K1 w - - 0 1";
-        assert_eq!(cover(fen, Color::White), COVER_NEAR + KING_OPEN_FILE + KING_HALF_OPEN_FILE);
+        assert_eq!(
+            cover(fen, Color::White),
+            COVER_NEAR + KING_OPEN_FILE + KING_HALF_OPEN_FILE
+        );
         assert_eq!(cover(fen, Color::Black), COVER_NEAR * 2 + KING_OPEN_FILE);
         // Files further away don't matter.
         let fen = "6k1/8/8/8/8/8/5PPP/6K1 w - - 0 1";

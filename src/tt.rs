@@ -77,7 +77,10 @@ pub struct TranspositionTable {
 impl TranspositionTable {
     pub fn new(megabytes: usize) -> TranspositionTable {
         let count = megabytes.clamp(1, MAX_MB) * 1024 * 1024 / size_of::<Slot>();
-        TranspositionTable { slots: vec![Slot::default(); count], age: 0 }
+        TranspositionTable {
+            slots: vec![Slot::default(); count],
+            age: 0,
+        }
     }
 
     /// Forgets everything, for a new game.
@@ -168,11 +171,20 @@ mod tests {
     use crate::types::Square;
 
     fn entry(score: i32, depth: u32, bound: Bound) -> Entry {
-        Entry { best_move: None, score, depth, bound }
+        Entry {
+            best_move: None,
+            score,
+            depth,
+            bound,
+        }
     }
 
     fn some_move() -> Move {
-        Move::new(Square::parse("e2").unwrap(), Square::parse("e4").unwrap(), Move::DOUBLE_PUSH)
+        Move::new(
+            Square::parse("e2").unwrap(),
+            Square::parse("e4").unwrap(),
+            Move::DOUBLE_PUSH,
+        )
     }
 
     #[test]
@@ -185,7 +197,14 @@ mod tests {
         let mut tt = TranspositionTable::new(1);
         assert!(tt.get(0, 0).is_none());
         let mv = Some(some_move());
-        tt.put(42, 3, Entry { best_move: mv, ..entry(-120, 5, Bound::Lower) });
+        tt.put(
+            42,
+            3,
+            Entry {
+                best_move: mv,
+                ..entry(-120, 5, Bound::Lower)
+            },
+        );
         let found = tt.get(42, 7).unwrap();
         assert_eq!((found.best_move, found.score, found.depth), (mv, -120, 5));
         assert_eq!(found.bound, Bound::Lower);
@@ -221,7 +240,14 @@ mod tests {
     #[test]
     fn keeps_the_old_move_when_there_is_no_new_one() {
         let mut tt = TranspositionTable::new(1);
-        tt.put(1, 0, Entry { best_move: Some(some_move()), ..entry(10, 2, Bound::Exact) });
+        tt.put(
+            1,
+            0,
+            Entry {
+                best_move: Some(some_move()),
+                ..entry(10, 2, Bound::Exact)
+            },
+        );
         tt.put(1, 0, entry(5, 3, Bound::Upper));
         assert_eq!(tt.get(1, 0).unwrap().best_move, Some(some_move()));
     }

@@ -134,7 +134,10 @@ pub struct EvalParts {
 
 /// Works everything out from scratch, which `evaluate` avoids.
 pub fn eval_parts(board: &Board) -> EvalParts {
-    let mut parts = EvalParts { phase: phase(board), ..EvalParts::default() };
+    let mut parts = EvalParts {
+        phase: phase(board),
+        ..EvalParts::default()
+    };
     for color in Color::ALL {
         let side = color.index();
         for kind in PieceKind::ALL {
@@ -256,12 +259,21 @@ mod tests {
     #[test]
     fn phase_follows_the_pieces() {
         let phase = |fen: &str| phase(&Board::from_fen(fen).unwrap());
-        assert_eq!(phase("rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1"), MAX_PHASE);
+        assert_eq!(
+            phase("rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1"),
+            MAX_PHASE
+        );
         assert_eq!(phase("4k3/pppp4/8/8/8/8/PPPP4/4K3 w - - 0 1"), 0);
         assert_eq!(phase("3qk3/8/8/8/8/8/8/2RQK1N1 w - - 0 1"), 4 + 4 + 2 + 1);
         // Two extra queens don't make it more than a middlegame.
-        assert_eq!(phase("rnbqkbnr/8/8/8/8/8/8/RNBQKBNR w KQkq - 0 1"), MAX_PHASE);
-        assert_eq!(phase("rnbqkbnr/8/8/8/8/8/QQ6/RNBQKBNR w KQkq - 0 1"), MAX_PHASE);
+        assert_eq!(
+            phase("rnbqkbnr/8/8/8/8/8/8/RNBQKBNR w KQkq - 0 1"),
+            MAX_PHASE
+        );
+        assert_eq!(
+            phase("rnbqkbnr/8/8/8/8/8/QQ6/RNBQKBNR w KQkq - 0 1"),
+            MAX_PHASE
+        );
     }
 
     #[test]
@@ -294,7 +306,10 @@ mod tests {
         // black one, then with only a white one, and then with both.
         let bonus = |fen: &str| piece_bonuses(&Board::from_fen(fen).unwrap(), Color::White);
         assert_eq!(bonus("4k3/1p6/8/8/8/8/1P6/R3K3 w - - 0 1"), ROOK_OPEN_FILE);
-        assert_eq!(bonus("4k3/p7/8/8/8/8/1P6/R3K3 w - - 0 1"), ROOK_HALF_OPEN_FILE);
+        assert_eq!(
+            bonus("4k3/p7/8/8/8/8/1P6/R3K3 w - - 0 1"),
+            ROOK_HALF_OPEN_FILE
+        );
         assert_eq!(bonus("4k3/1p6/8/8/8/8/P7/R3K3 w - - 0 1"), Score::ZERO);
         assert_eq!(bonus("4k3/p7/8/8/8/8/P7/R3K3 w - - 0 1"), Score::ZERO);
         // Every rook counts.

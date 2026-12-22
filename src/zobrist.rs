@@ -101,8 +101,14 @@ mod tests {
 
     #[test]
     fn same_position_by_another_route() {
-        assert_eq!(after("g1f3 g8f6 b1c3").hash(), after("b1c3 g8f6 g1f3").hash());
-        assert_eq!(after("g1f3 g8f6 f3g1 f6g8").hash(), Board::startpos().hash());
+        assert_eq!(
+            after("g1f3 g8f6 b1c3").hash(),
+            after("b1c3 g8f6 g1f3").hash()
+        );
+        assert_eq!(
+            after("g1f3 g8f6 f3g1 f6g8").hash(),
+            Board::startpos().hash()
+        );
     }
 
     #[test]

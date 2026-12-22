@@ -77,7 +77,10 @@ impl Board {
         board.castling = parse_castling(fields[2])?;
         board.en_passant = parse_en_passant(fields[3], board.side_to_move)?;
 
-        let counter = |s: &str| s.parse::<u32>().map_err(|_| FenError::BadCounter(s.to_string()));
+        let counter = |s: &str| {
+            s.parse::<u32>()
+                .map_err(|_| FenError::BadCounter(s.to_string()))
+        };
         if let Some(s) = fields.get(4) {
             board.halfmove_clock = counter(s)?;
         }
@@ -244,8 +247,14 @@ mod tests {
         assert_eq!(b.en_passant, Some(sq("d6")));
         assert_eq!(b.halfmove_clock, 3);
         assert_eq!(b.fullmove_number, 42);
-        assert_eq!(b.piece_on(sq("e5")), Some(Piece::new(Color::White, PieceKind::Pawn)));
-        assert_eq!(b.piece_on(sq("h1")), Some(Piece::new(Color::White, PieceKind::Rook)));
+        assert_eq!(
+            b.piece_on(sq("e5")),
+            Some(Piece::new(Color::White, PieceKind::Pawn))
+        );
+        assert_eq!(
+            b.piece_on(sq("h1")),
+            Some(Piece::new(Color::White, PieceKind::Rook))
+        );
     }
 
     #[test]
@@ -266,10 +275,22 @@ mod tests {
             ("4k3/8/8/8/8/8/8/4KX2 w - -", FenError::BadPiece('X')),
             ("4k3/8/8/8/8/8/8/4K2P w - -", FenError::PawnOnBackRank),
             ("8/8/8/8/8/8/8/4K3 w - -", FenError::BadKingCount),
-            ("4k3/8/8/8/8/8/8/4K3 x - -", FenError::BadSideToMove("x".into())),
-            ("4k3/8/8/8/8/8/8/4K3 w KK -", FenError::BadCastling("KK".into())),
-            ("4k3/8/8/8/8/8/8/4K3 w - e3", FenError::BadEnPassant("e3".into())),
-            ("4k3/8/8/8/8/8/8/4K3 w - - x 1", FenError::BadCounter("x".into())),
+            (
+                "4k3/8/8/8/8/8/8/4K3 x - -",
+                FenError::BadSideToMove("x".into()),
+            ),
+            (
+                "4k3/8/8/8/8/8/8/4K3 w KK -",
+                FenError::BadCastling("KK".into()),
+            ),
+            (
+                "4k3/8/8/8/8/8/8/4K3 w - e3",
+                FenError::BadEnPassant("e3".into()),
+            ),
+            (
+                "4k3/8/8/8/8/8/8/4K3 w - - x 1",
+                FenError::BadCounter("x".into()),
+            ),
         ];
         for (fen, err) in bad {
             assert_eq!(Board::from_fen(fen), Err(err), "{fen}");

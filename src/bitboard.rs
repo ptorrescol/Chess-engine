@@ -132,7 +132,11 @@ impl fmt::Display for Bitboard {
     fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
         for rank in (0..8).rev() {
             for file in 0..8 {
-                let c = if self.contains(Square::from_coords(file, rank)) { 'X' } else { '.' };
+                let c = if self.contains(Square::from_coords(file, rank)) {
+                    'X'
+                } else {
+                    '.'
+                };
                 write!(f, "{c}")?;
                 if file < 7 {
                     write!(f, " ")?;

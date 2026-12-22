@@ -20,8 +20,8 @@
 //! can react to "stop" or "isready" while the engine is thinking.
 
 use std::io::{self, BufRead, Write};
-use std::sync::{Arc, Mutex};
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
@@ -146,12 +146,18 @@ struct Game {
 
 impl Game {
     fn new() -> Game {
-        Game { board: Board::startpos(), history: Vec::new() }
+        Game {
+            board: Board::startpos(),
+            history: Vec::new(),
+        }
     }
 
     /// Parses the arguments of a "position" command.
     fn parse(args: &[&str]) -> Result<Game, String> {
-        let moves_at = args.iter().position(|&w| w == "moves").unwrap_or(args.len());
+        let moves_at = args
+            .iter()
+            .position(|&w| w == "moves")
+            .unwrap_or(args.len());
         let (setup, moves) = args.split_at(moves_at);
 
         let mut game = Game::new();
@@ -237,9 +243,12 @@ fn parse_go(args: &[&str], side: Color, received: Instant) -> Result<Go, String>
     }
     limits.budget = match (move_time, left[side.index()]) {
         (Some(time), _) => Some(TimeBudget::move_time(received, time)),
-        (None, Some(left)) => {
-            Some(TimeBudget::from_clock(received, left, increment[side.index()], moves_to_go))
-        }
+        (None, Some(left)) => Some(TimeBudget::from_clock(
+            received,
+            left,
+            increment[side.index()],
+            moves_to_go,
+        )),
         (None, None) => None,
     };
     if !limited && limits.budget.is_none() {
@@ -281,7 +290,11 @@ impl Search {
                 None => send("bestmove (none)"),
             }
         });
-        Search { stop, infinite, thread }
+        Search {
+            stop,
+            infinite,
+            thread,
+        }
     }
 
     /// Ends the search and waits until it has printed its move.
@@ -336,7 +349,11 @@ fn run_perft(board: &Board, depth: u32) {
 
     // Timing goes to stderr so stdout stays in the standard format.
     let secs = elapsed.as_secs_f64();
-    let nps = if secs > 0.0 { (nodes as f64 / secs) as u64 } else { 0 };
+    let nps = if secs > 0.0 {
+        (nodes as f64 / secs) as u64
+    } else {
+        0
+    };
     eprintln!("time: {:.3}s, {nps} nodes/s", secs);
 }
 
@@ -379,7 +396,13 @@ mod tests {
         assert_eq!(depth.limits.depth, 7);
         assert!(depth.limits.budget.is_none() && !depth.infinite);
         assert_eq!(go("nodes 5000").unwrap().limits.nodes, Some(5_000));
-        assert!(go("wtime 1000 btime 1000 movestogo 5").unwrap().limits.budget.is_some());
+        assert!(
+            go("wtime 1000 btime 1000 movestogo 5")
+                .unwrap()
+                .limits
+                .budget
+                .is_some()
+        );
         assert!(go("infinite").unwrap().infinite);
         assert!(go("").unwrap().infinite);
         // Unknown options are skipped.

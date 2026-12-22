@@ -35,7 +35,11 @@ impl TimeBudget {
     /// so both limits are the same.
     pub fn move_time(start: Instant, time: Duration) -> TimeBudget {
         let limit = without_overhead(time);
-        TimeBudget { start, soft: limit, hard: limit }
+        TimeBudget {
+            start,
+            soft: limit,
+            hard: limit,
+        }
     }
 
     /// A share of the time left on our clock plus most of the increment.
@@ -60,7 +64,11 @@ impl TimeBudget {
         let hard = (target * 2)
             .min((usable + increment) / 2)
             .min(without_overhead(left) / 2);
-        TimeBudget { start, soft: target.min(hard), hard }
+        TimeBudget {
+            start,
+            soft: target.min(hard),
+            hard,
+        }
     }
 
     pub fn elapsed(&self) -> Duration {

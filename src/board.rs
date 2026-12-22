@@ -110,7 +110,10 @@ impl Board {
 
     /// Places a piece on an empty square.
     pub fn put(&mut self, sq: Square, piece: Piece) {
-        debug_assert!(self.mailbox[sq.index()].is_none(), "square {sq} is occupied");
+        debug_assert!(
+            self.mailbox[sq.index()].is_none(),
+            "square {sq} is occupied"
+        );
         self.pieces[piece.kind.index()].set(sq);
         self.colors[piece.color.index()].set(sq);
         self.mailbox[sq.index()] = Some(piece);
@@ -223,8 +226,14 @@ mod tests {
         assert_eq!(b.kind(PieceKind::Pawn).count(), 16);
         assert_eq!(b.pieces(Color::White, PieceKind::Pawn), Bitboard::rank(1));
         assert_eq!(b.pieces(Color::Black, PieceKind::Pawn), Bitboard::rank(6));
-        assert_eq!(b.piece_on(sq("e1")), Some(Piece::new(Color::White, PieceKind::King)));
-        assert_eq!(b.piece_on(sq("d8")), Some(Piece::new(Color::Black, PieceKind::Queen)));
+        assert_eq!(
+            b.piece_on(sq("e1")),
+            Some(Piece::new(Color::White, PieceKind::King))
+        );
+        assert_eq!(
+            b.piece_on(sq("d8")),
+            Some(Piece::new(Color::Black, PieceKind::Queen))
+        );
         assert_eq!(b.piece_on(sq("e4")), None);
         assert_eq!(b.king_square(Color::Black), sq("e8"));
         assert_eq!(b.castling, CastlingRights::ALL);

@@ -14,14 +14,20 @@
 //! perft proves it correct we can speed it up and use perft to prove the
 //! faster version is still right.
 
-use crate::attacks::{bishop_attacks, king_attacks, knight_attacks, pawn_attacks, queen_attacks, rook_attacks};
+use crate::attacks::{
+    bishop_attacks, king_attacks, knight_attacks, pawn_attacks, queen_attacks, rook_attacks,
+};
 use crate::bitboard::Bitboard;
 use crate::board::{Board, CastlingRights};
 use crate::moves::{Move, MoveList};
 use crate::types::{Color, Piece, PieceKind, Square};
 
-const PROMOTION_PIECES: [PieceKind; 4] =
-    [PieceKind::Queen, PieceKind::Rook, PieceKind::Bishop, PieceKind::Knight];
+const PROMOTION_PIECES: [PieceKind; 4] = [
+    PieceKind::Queen,
+    PieceKind::Rook,
+    PieceKind::Bishop,
+    PieceKind::Knight,
+];
 
 /// For each square, the castling rights that survive a move from or to
 /// it. Moving the king loses both of its rights; moving a rook, or
@@ -52,8 +58,10 @@ impl Board {
         !(pawn_attacks(by.flip(), sq) & self.pieces(by, PieceKind::Pawn)).is_empty()
             || !(knight_attacks(sq) & self.pieces(by, PieceKind::Knight)).is_empty()
             || !(king_attacks(sq) & self.pieces(by, PieceKind::King)).is_empty()
-            || !(bishop_attacks(sq, occupied) & (self.pieces(by, PieceKind::Bishop) | queens)).is_empty()
-            || !(rook_attacks(sq, occupied) & (self.pieces(by, PieceKind::Rook) | queens)).is_empty()
+            || !(bishop_attacks(sq, occupied) & (self.pieces(by, PieceKind::Bishop) | queens))
+                .is_empty()
+            || !(rook_attacks(sq, occupied) & (self.pieces(by, PieceKind::Rook) | queens))
+                .is_empty()
     }
 
     pub fn in_check(&self) -> bool {
@@ -66,7 +74,9 @@ impl Board {
     pub fn make_move(&mut self, mv: Move) {
         let us = self.side_to_move;
         let (from, to) = (mv.from(), mv.to());
-        let piece = self.remove(from).expect("no piece on the move's from square");
+        let piece = self
+            .remove(from)
+            .expect("no piece on the move's from square");
 
         self.halfmove_clock += 1;
         self.en_passant = None;
@@ -157,7 +167,10 @@ impl Board {
     /// Finds the legal move written in UCI notation, e.g. "e2e4" or
     /// "e7e8q". Returns None if there is no such legal move.
     pub fn parse_move(&self, text: &str) -> Option<Move> {
-        self.legal_moves().iter().copied().find(|m| m.to_string() == text)
+        self.legal_moves()
+            .iter()
+            .copied()
+            .find(|m| m.to_string() == text)
     }
 
     /// Every move the pieces can make, including ones that leave our own
@@ -174,7 +187,11 @@ impl Board {
         let targets = !own;
         let mut add = |from: Square, attacks: Bitboard| {
             for to in attacks & targets {
-                let flag = if enemy.contains(to) { Move::CAPTURE } else { Move::QUIET };
+                let flag = if enemy.contains(to) {
+                    Move::CAPTURE
+                } else {
+                    Move::QUIET
+                };
                 moves.push(Move::new(from, to, flag));
             }
         };
@@ -260,8 +277,16 @@ impl Board {
         let us = self.side_to_move;
         let them = us.flip();
         let (kingside, queenside, rank) = match us {
-            Color::White => (CastlingRights::WHITE_KINGSIDE, CastlingRights::WHITE_QUEENSIDE, 0),
-            Color::Black => (CastlingRights::BLACK_KINGSIDE, CastlingRights::BLACK_QUEENSIDE, 7),
+            Color::White => (
+                CastlingRights::WHITE_KINGSIDE,
+                CastlingRights::WHITE_QUEENSIDE,
+                0,
+            ),
+            Color::Black => (
+                CastlingRights::BLACK_KINGSIDE,
+                CastlingRights::BLACK_QUEENSIDE,
+                7,
+            ),
         };
         if !self.castling.has(kingside) && !self.castling.has(queenside) {
             return;
@@ -311,7 +336,11 @@ mod tests {
     }
 
     fn moves(fen: &str) -> Vec<String> {
-        let mut list: Vec<String> = board(fen).legal_moves().iter().map(|m| m.to_string()).collect();
+        let mut list: Vec<String> = board(fen)
+            .legal_moves()
+            .iter()
+            .map(|m| m.to_string())
+            .collect();
         list.sort();
         list
     }
@@ -351,11 +380,23 @@ mod tests {
         // (FEN, legal moves at depth 1) from the standard perft suite.
         let cases = [
             (STARTPOS, 20),
-            ("r3k2r/p1ppqpb1/bn2pnp1/3PN3/1p2P3/2N2Q1p/PPPBBPPP/R3K2R w KQkq - 0 1", 48),
+            (
+                "r3k2r/p1ppqpb1/bn2pnp1/3PN3/1p2P3/2N2Q1p/PPPBBPPP/R3K2R w KQkq - 0 1",
+                48,
+            ),
             ("8/2p5/3p4/KP5r/1R3p1k/8/4P1P1/8 w - - 0 1", 14),
-            ("r3k2r/Pppp1ppp/1b3nbN/nP6/BBP1P3/q4N2/Pp1P2PP/R2Q1RK1 w kq - 0 1", 6),
-            ("rnbq1k1r/pp1Pbppp/2p5/8/2B5/8/PPP1NnPP/RNBQK2R w KQ - 1 8", 44),
-            ("r4rk1/1pp1qppp/p1np1n2/2b1p1B1/2B1P1b1/P1NP1N2/1PP1QPPP/R4RK1 w - - 0 10", 46),
+            (
+                "r3k2r/Pppp1ppp/1b3nbN/nP6/BBP1P3/q4N2/Pp1P2PP/R2Q1RK1 w kq - 0 1",
+                6,
+            ),
+            (
+                "rnbq1k1r/pp1Pbppp/2p5/8/2B5/8/PPP1NnPP/RNBQK2R w KQ - 1 8",
+                44,
+            ),
+            (
+                "r4rk1/1pp1qppp/p1np1n2/2b1p1B1/2B1P1b1/P1NP1N2/1PP1QPPP/R4RK1 w - - 0 10",
+                46,
+            ),
         ];
         for (fen, expected) in cases {
             assert_eq!(board(fen).legal_moves().len(), expected, "{fen}");
@@ -383,14 +424,26 @@ mod tests {
 
         let mut b = board(fen);
         play(&mut b, "e1g1");
-        assert_eq!(b.piece_on(sq("g1")), Some(Piece::new(Color::White, PieceKind::King)));
-        assert_eq!(b.piece_on(sq("f1")), Some(Piece::new(Color::White, PieceKind::Rook)));
+        assert_eq!(
+            b.piece_on(sq("g1")),
+            Some(Piece::new(Color::White, PieceKind::King))
+        );
+        assert_eq!(
+            b.piece_on(sq("f1")),
+            Some(Piece::new(Color::White, PieceKind::Rook))
+        );
         assert_eq!(b.piece_on(sq("h1")), None);
         assert_eq!(b.castling.to_string(), "kq");
 
         play(&mut b, "e8c8");
-        assert_eq!(b.piece_on(sq("c8")), Some(Piece::new(Color::Black, PieceKind::King)));
-        assert_eq!(b.piece_on(sq("d8")), Some(Piece::new(Color::Black, PieceKind::Rook)));
+        assert_eq!(
+            b.piece_on(sq("c8")),
+            Some(Piece::new(Color::Black, PieceKind::King))
+        );
+        assert_eq!(
+            b.piece_on(sq("d8")),
+            Some(Piece::new(Color::Black, PieceKind::Rook))
+        );
         assert_eq!(b.castling.to_string(), "-");
     }
 
@@ -426,7 +479,10 @@ mod tests {
         assert_eq!(b.en_passant, Some(sq("a3")));
         play(&mut b, "b4a3");
         assert_eq!(b.piece_on(sq("a4")), None, "captured pawn is removed");
-        assert_eq!(b.piece_on(sq("a3")), Some(Piece::new(Color::Black, PieceKind::Pawn)));
+        assert_eq!(
+            b.piece_on(sq("a3")),
+            Some(Piece::new(Color::Black, PieceKind::Pawn))
+        );
     }
 
     #[test]
@@ -444,7 +500,10 @@ mod tests {
         }
         let mut b = board(fen);
         play(&mut b, "a7b8n");
-        assert_eq!(b.piece_on(sq("b8")), Some(Piece::new(Color::White, PieceKind::Knight)));
+        assert_eq!(
+            b.piece_on(sq("b8")),
+            Some(Piece::new(Color::White, PieceKind::Knight))
+        );
         assert_eq!(b.pieces(Color::White, PieceKind::Pawn).count(), 0);
     }
 
@@ -489,7 +548,11 @@ mod tests {
         // promotions are kept: b8q, bxa8q, bxc8q. Plus Rxa8 (the rook on
         // a1 sees a8 up the open file).
         let promo = board("r1n1k3/1P6/8/8/8/8/8/R3K3 w - - 0 1");
-        let mut found: Vec<String> = promo.legal_captures().iter().map(|m| m.to_string()).collect();
+        let mut found: Vec<String> = promo
+            .legal_captures()
+            .iter()
+            .map(|m| m.to_string())
+            .collect();
         found.sort();
         assert_eq!(found, ["a1a8", "b7a8q", "b7b8q", "b7c8q"]);
     }

@@ -24,10 +24,26 @@ use std::sync::OnceLock;
 use crate::bitboard::Bitboard;
 use crate::types::{Color, Square};
 
-const KNIGHT_DELTAS: [(i8, i8); 8] =
-    [(1, 2), (2, 1), (2, -1), (1, -2), (-1, -2), (-2, -1), (-2, 1), (-1, 2)];
-const KING_DELTAS: [(i8, i8); 8] =
-    [(1, 0), (1, 1), (0, 1), (-1, 1), (-1, 0), (-1, -1), (0, -1), (1, -1)];
+const KNIGHT_DELTAS: [(i8, i8); 8] = [
+    (1, 2),
+    (2, 1),
+    (2, -1),
+    (1, -2),
+    (-1, -2),
+    (-2, -1),
+    (-2, 1),
+    (-1, 2),
+];
+const KING_DELTAS: [(i8, i8); 8] = [
+    (1, 0),
+    (1, 1),
+    (0, 1),
+    (-1, 1),
+    (-1, 0),
+    (-1, -1),
+    (0, -1),
+    (1, -1),
+];
 const WHITE_PAWN_DELTAS: [(i8, i8); 2] = [(-1, 1), (1, 1)];
 const BLACK_PAWN_DELTAS: [(i8, i8); 2] = [(-1, -1), (1, -1)];
 
@@ -60,8 +76,10 @@ const fn leaper_table(deltas: &[(i8, i8)]) -> [Bitboard; 64] {
 
 static KNIGHT_ATTACKS: [Bitboard; 64] = leaper_table(&KNIGHT_DELTAS);
 static KING_ATTACKS: [Bitboard; 64] = leaper_table(&KING_DELTAS);
-static PAWN_ATTACKS: [[Bitboard; 64]; 2] =
-    [leaper_table(&WHITE_PAWN_DELTAS), leaper_table(&BLACK_PAWN_DELTAS)];
+static PAWN_ATTACKS: [[Bitboard; 64]; 2] = [
+    leaper_table(&WHITE_PAWN_DELTAS),
+    leaper_table(&BLACK_PAWN_DELTAS),
+];
 
 pub fn knight_attacks(sq: Square) -> Bitboard {
     KNIGHT_ATTACKS[sq.index()]
@@ -135,9 +153,17 @@ impl SliderTables {
         // Fixed seed, so the engine finds the same magics every run.
         let mut rng = XorShift(0x9E37_79B9_7F4A_7C15);
         let mut table = Vec::new();
-        let bishop = (0..64).map(|sq| find_magic(sq, &BISHOP_DIRS, &mut rng, &mut table)).collect();
-        let rook = (0..64).map(|sq| find_magic(sq, &ROOK_DIRS, &mut rng, &mut table)).collect();
-        SliderTables { bishop, rook, table }
+        let bishop = (0..64)
+            .map(|sq| find_magic(sq, &BISHOP_DIRS, &mut rng, &mut table))
+            .collect();
+        let rook = (0..64)
+            .map(|sq| find_magic(sq, &ROOK_DIRS, &mut rng, &mut table))
+            .collect();
+        SliderTables {
+            bishop,
+            rook,
+            table,
+        }
     }
 }
 
@@ -184,7 +210,12 @@ fn relevant_mask(sq: usize, dirs: &[(i8, i8)]) -> u64 {
     mask
 }
 
-fn find_magic(sq: usize, dirs: &[(i8, i8)], rng: &mut XorShift, table: &mut Vec<Bitboard>) -> Magic {
+fn find_magic(
+    sq: usize,
+    dirs: &[(i8, i8)],
+    rng: &mut XorShift,
+    table: &mut Vec<Bitboard>,
+) -> Magic {
     let mask = relevant_mask(sq, dirs);
     let bits = mask.count_ones();
     let size = 1usize << bits;
@@ -233,7 +264,12 @@ fn find_magic(sq: usize, dirs: &[(i8, i8)], rng: &mut XorShift, table: &mut Vec<
             }
         }
         if ok {
-            return Magic { mask, magic, shift: 64 - bits, offset };
+            return Magic {
+                mask,
+                magic,
+                shift: 64 - bits,
+                offset,
+            };
         }
     }
 }
@@ -307,8 +343,14 @@ mod tests {
             for i in 0..64 {
                 let s = Square::new(i as u8);
                 let b = Bitboard(occ);
-                assert_eq!(rook_attacks(s, b).0, slow_slider_attacks(i, occ, &ROOK_DIRS));
-                assert_eq!(bishop_attacks(s, b).0, slow_slider_attacks(i, occ, &BISHOP_DIRS));
+                assert_eq!(
+                    rook_attacks(s, b).0,
+                    slow_slider_attacks(i, occ, &ROOK_DIRS)
+                );
+                assert_eq!(
+                    bishop_attacks(s, b).0,
+                    slow_slider_attacks(i, occ, &BISHOP_DIRS)
+                );
             }
         }
     }

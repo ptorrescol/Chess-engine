@@ -137,7 +137,11 @@ pub struct Limits {
 
 impl Limits {
     pub fn depth(depth: u32) -> Limits {
-        Limits { depth, nodes: None, budget: None }
+        Limits {
+            depth,
+            nodes: None,
+            budget: None,
+        }
     }
 }
 
@@ -251,7 +255,10 @@ pub fn search(board: &Board, depth: u32) -> SearchResult {
 /// Best move that can be found within `budget`, looking at most
 /// `max_depth` plies ahead.
 pub fn search_timed(board: &Board, max_depth: u32, budget: TimeBudget) -> SearchResult {
-    let limits = Limits { budget: Some(budget), ..Limits::depth(max_depth) };
+    let limits = Limits {
+        budget: Some(budget),
+        ..Limits::depth(max_depth)
+    };
     let mut tt = TranspositionTable::new(1);
     deepen(board, &[], limits, &mut tt, &NEVER, |_| {})
 }
@@ -412,7 +419,10 @@ pub fn search_negamax(board: &Board, depth: u32) -> SearchResult {
     let mut state = SearchState::new(board, &[], Limits::depth(depth), &mut tt, &NEVER);
     state.nodes += 1;
     let depth = depth.max(1);
-    let mut best = RootBest { index: 0, score: -INFINITY };
+    let mut best = RootBest {
+        index: 0,
+        score: -INFINITY,
+    };
     for (index, &mv) in moves.iter().enumerate() {
         let mut next = board.clone();
         next.make_move(mv);
@@ -521,7 +531,16 @@ fn alpha_beta(
         } else {
             Bound::Upper
         };
-        state.tt.put(key, ply, Entry { best_move: None, score, depth, bound });
+        state.tt.put(
+            key,
+            ply,
+            Entry {
+                best_move: None,
+                score,
+                depth,
+                bound,
+            },
+        );
         return score;
     }
 
@@ -547,7 +566,12 @@ fn alpha_beta(
             return 0;
         }
         if score >= beta {
-            let entry = Entry { best_move: None, score: beta, depth, bound: Bound::Lower };
+            let entry = Entry {
+                best_move: None,
+                score: beta,
+                depth,
+                bound: Bound::Lower,
+            };
             state.tt.put(key, ply, entry);
             return beta;
         }
@@ -582,7 +606,9 @@ fn alpha_beta(
             && !in_check
             && !next.in_check()
         {
-            let reduced = (depth - 1).saturating_sub(late_move_reduction(depth, i)).max(1);
+            let reduced = (depth - 1)
+                .saturating_sub(late_move_reduction(depth, i))
+                .max(1);
             score = -alpha_beta(&next, reduced, -alpha - 1, -alpha, ply + 1, true, state);
             full_depth = score > alpha && !state.stopped;
         }
@@ -607,7 +633,12 @@ fn alpha_beta(
                     .ordering
                     .record_cutoff(board.side_to_move, mv, ply_index, depth);
             }
-            let entry = Entry { best_move: Some(mv), score: beta, depth, bound: Bound::Lower };
+            let entry = Entry {
+                best_move: Some(mv),
+                score: beta,
+                depth,
+                bound: Bound::Lower,
+            };
             state.tt.put(key, ply, entry);
             return beta;
         }
@@ -616,8 +647,21 @@ fn alpha_beta(
             best_move = Some(mv);
         }
     }
-    let bound = if best_move.is_some() { Bound::Exact } else { Bound::Upper };
-    state.tt.put(key, ply, Entry { best_move, score: alpha, depth, bound });
+    let bound = if best_move.is_some() {
+        Bound::Exact
+    } else {
+        Bound::Upper
+    };
+    state.tt.put(
+        key,
+        ply,
+        Entry {
+            best_move,
+            score: alpha,
+            depth,
+            bound,
+        },
+    );
     alpha
 }
 
@@ -937,7 +981,10 @@ mod tests {
         let quiet = Board::from_fen("4k3/8/8/8/8/8/4P3/4K3 w - - 0 1").unwrap();
         let mut tt = TranspositionTable::new(1);
         let mut state = SearchState::new(&quiet, &[], Limits::depth(1), &mut tt, &NEVER);
-        assert_eq!(quiescence(&quiet, -INFINITY, INFINITY, &mut state), evaluate(&quiet));
+        assert_eq!(
+            quiescence(&quiet, -INFINITY, INFINITY, &mut state),
+            evaluate(&quiet)
+        );
         assert_eq!(state.nodes, 1);
         // Black just played ...Rxd4 and White can take back with the
         // pawn on c3, so the position is worth a rook to White, not
@@ -954,10 +1001,19 @@ mod tests {
         // which gets very slow in positions full of captures, so the
         // busy middlegames are only checked to depth 2.
         let fens = [
-            ("rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1", 3),
-            ("r3k2r/p1ppqpb1/bn2pnp1/3PN3/1p2P3/2N2Q1p/PPPBBPPP/R3K2R w KQkq - 0 1", 2),
+            (
+                "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1",
+                3,
+            ),
+            (
+                "r3k2r/p1ppqpb1/bn2pnp1/3PN3/1p2P3/2N2Q1p/PPPBBPPP/R3K2R w KQkq - 0 1",
+                2,
+            ),
             ("8/2p5/3p4/KP5r/1R3p1k/8/4P1P1/8 w - - 0 1", 3),
-            ("r1bqkb1r/pppp1ppp/2n2n2/4p3/2B1P3/5N2/PPPP1PPP/RNBQK2R b KQkq - 4 4", 2),
+            (
+                "r1bqkb1r/pppp1ppp/2n2n2/4p3/2B1P3/5N2/PPPP1PPP/RNBQK2R b KQkq - 4 4",
+                2,
+            ),
         ];
         for (fen, max_depth) in fens {
             let b = Board::from_fen(fen).unwrap();
@@ -1058,7 +1114,10 @@ mod tests {
         let (board, keys) = play(fen, "g1h1 g8h8 h1g1 h8g8 g1h1 g8h8 h1g1 h8g8 g1h1");
         let mut tt = TranspositionTable::new(1);
         let r = deepen(&board, &keys, Limits::depth(1), &mut tt, &NEVER, |_| {});
-        assert_eq!((r.best_move.unwrap().to_string().as_str(), r.score), ("g8h8", 0));
+        assert_eq!(
+            (r.best_move.unwrap().to_string().as_str(), r.score),
+            ("g8h8", 0)
+        );
     }
 
     #[test]
@@ -1081,7 +1140,12 @@ mod tests {
         let first = deepen(&b, &[], Limits::depth(8), &mut tt, &NEVER, |_| {});
         let again = deepen(&b, &[], Limits::depth(8), &mut tt, &NEVER, |_| {});
         assert_eq!(first.score, again.score);
-        assert!(again.nodes * 5 < first.nodes, "{} then {}", first.nodes, again.nodes);
+        assert!(
+            again.nodes * 5 < first.nodes,
+            "{} then {}",
+            first.nodes,
+            again.nodes
+        );
     }
 
     #[test]
@@ -1096,7 +1160,11 @@ mod tests {
             keys.push(board.hash());
             board.make_move(mv);
         }
-        assert!(board.legal_moves().is_empty() && board.in_check(), "{}", board.to_fen());
+        assert!(
+            board.legal_moves().is_empty() && board.in_check(),
+            "{}",
+            board.to_fen()
+        );
     }
 
     #[test]
@@ -1108,7 +1176,10 @@ mod tests {
         assert!(b.legal_moves().contains(&r.best_move.unwrap()));
         assert!(r.nodes <= CLOCK_INTERVAL);
 
-        let limits = Limits { nodes: Some(1_000), ..Limits::depth(MAX_DEPTH) };
+        let limits = Limits {
+            nodes: Some(1_000),
+            ..Limits::depth(MAX_DEPTH)
+        };
         let r = deepen(&b, &[], limits, &mut tt, &NEVER, |_| {});
         assert!(r.nodes <= 1_000, "{}", r.nodes);
     }
@@ -1152,8 +1223,9 @@ mod tests {
         // Kiwipete depth 3 took about 1.3 million nodes before move
         // ordering and about 18 thousand after. Catches the ordering
         // being broken by accident.
-        let b = Board::from_fen("r3k2r/p1ppqpb1/bn2pnp1/3PN3/1p2P3/2N2Q1p/PPPBBPPP/R3K2R w KQkq - 0 1")
-            .unwrap();
+        let b =
+            Board::from_fen("r3k2r/p1ppqpb1/bn2pnp1/3PN3/1p2P3/2N2Q1p/PPPBBPPP/R3K2R w KQkq - 0 1")
+                .unwrap();
         let r = search(&b, 3);
         assert!(r.nodes < 100_000, "{}", r.nodes);
     }

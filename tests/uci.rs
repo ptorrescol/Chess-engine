@@ -32,7 +32,11 @@ impl Engine {
                 }
             }
         });
-        Engine { child, stdin, lines }
+        Engine {
+            child,
+            stdin,
+            lines,
+        }
     }
 
     fn ours() -> Engine {
@@ -58,7 +62,10 @@ impl Engine {
 
     fn is_quiet_for(&self, time: Duration) -> bool {
         let end = Instant::now() + time;
-        while let Ok(line) = self.lines.recv_timeout(end.saturating_duration_since(Instant::now())) {
+        while let Ok(line) = self
+            .lines
+            .recv_timeout(end.saturating_duration_since(Instant::now()))
+        {
             if line.starts_with("bestmove") {
                 return false;
             }
@@ -102,7 +109,10 @@ fn infinite_search_waits_for_stop() {
     for position in ["startpos", "fen 6k1/5ppp/8/8/8/8/8/R5K1 w - - 0 1"] {
         engine.send(&format!("position {position}"));
         engine.send("go infinite");
-        assert!(engine.is_quiet_for(Duration::from_millis(200)), "{position}");
+        assert!(
+            engine.is_quiet_for(Duration::from_millis(200)),
+            "{position}"
+        );
         engine.send("isready");
         engine.wait_for("readyok");
         engine.send("stop");
@@ -118,7 +128,9 @@ fn infinite_search_waits_for_stop() {
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 enum Outcome {
-    Mate { winner: usize },
+    Mate {
+        winner: usize,
+    },
     Stalemate,
     Repetition,
     FiftyMoves,
@@ -142,7 +154,12 @@ struct Finished {
 
 /// Plays one game, keeping the clocks like a GUI: from sending "go" until
 /// the answer arrives.
-fn play_game(players: &mut [Engine; 2], opening: &[String], clock: Duration, inc: Duration) -> Finished {
+fn play_game(
+    players: &mut [Engine; 2],
+    opening: &[String],
+    clock: Duration,
+    inc: Duration,
+) -> Finished {
     let mut board = Board::startpos();
     let mut moves: Vec<String> = Vec::new();
     let mut seen = vec![position_id(&board)];
@@ -163,7 +180,11 @@ fn play_game(players: &mut [Engine; 2], opening: &[String], clock: Duration, inc
     let outcome = loop {
         let side = moves.len() % 2;
         if board.legal_moves().is_empty() {
-            break if board.in_check() { Outcome::Mate { winner: 1 - side } } else { Outcome::Stalemate };
+            break if board.in_check() {
+                Outcome::Mate { winner: 1 - side }
+            } else {
+                Outcome::Stalemate
+            };
         }
         if board.halfmove_clock >= 100 {
             break Outcome::FiftyMoves;
@@ -202,7 +223,11 @@ fn play_game(players: &mut [Engine; 2], opening: &[String], clock: Duration, inc
         moves.push(answer);
         seen.push(position_id(&board));
     };
-    Finished { outcome, plies: moves.len(), lowest_clock: lowest }
+    Finished {
+        outcome,
+        plies: moves.len(),
+        lowest_clock: lowest,
+    }
 }
 
 /// A few random legal moves, so that the games are not all the same.
@@ -232,7 +257,12 @@ fn plays_a_fast_game() {
     let mut players = [Engine::ours(), Engine::ours()];
     let clock = Duration::from_millis(1_000);
     let game = play_game(&mut players, &random_opening(1, 6), clock, Duration::ZERO);
-    assert!(!matches!(game.outcome, Outcome::TimeLoss(_)), "{:?} after {} plies", game.outcome, game.plies);
+    assert!(
+        !matches!(game.outcome, Outcome::TimeLoss(_)),
+        "{:?} after {} plies",
+        game.outcome,
+        game.plies
+    );
 }
 
 /// A match at bullet speeds. Takes a minute or so:
@@ -272,14 +302,18 @@ fn never_loses_on_time() {
                             players.swap(0, 1);
                         }
                         let opening = random_opening(n / 2 + 1, 6);
-                        let (clock, inc) = (Duration::from_millis(clock), Duration::from_millis(inc));
+                        let (clock, inc) =
+                            (Duration::from_millis(clock), Duration::from_millis(inc));
                         results.push((ours, play_game(&mut players, &opening, clock, inc)));
                     }
                     results
                 })
             })
             .collect();
-        let results: Vec<_> = workers.into_iter().flat_map(|w| w.join().unwrap()).collect();
+        let results: Vec<_> = workers
+            .into_iter()
+            .flat_map(|w| w.join().unwrap())
+            .collect();
 
         let (mut wins, mut losses, mut draws) = (0, 0, 0);
         let (mut late, mut other_late) = (0, 0);

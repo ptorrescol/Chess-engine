@@ -77,7 +77,11 @@ impl Piece {
     }
 
     pub fn from_char(c: char) -> Option<Piece> {
-        let color = if c.is_ascii_uppercase() { Color::White } else { Color::Black };
+        let color = if c.is_ascii_uppercase() {
+            Color::White
+        } else {
+            Color::Black
+        };
         let kind = match c.to_ascii_lowercase() {
             'p' => PieceKind::Pawn,
             'n' => PieceKind::Knight,

@@ -309,9 +309,15 @@ mod tests {
                 let score = Score::new(middlegame, endgame);
                 assert_eq!((score.middlegame(), score.endgame()), (middlegame, endgame));
                 let sum = score + Score::new(-7, 9) - Score::new(3, -2);
-                assert_eq!((sum.middlegame(), sum.endgame()), (middlegame - 10, endgame + 11));
+                assert_eq!(
+                    (sum.middlegame(), sum.endgame()),
+                    (middlegame - 10, endgame + 11)
+                );
                 let minus = -score * 3;
-                assert_eq!((minus.middlegame(), minus.endgame()), (-3 * middlegame, -3 * endgame));
+                assert_eq!(
+                    (minus.middlegame(), minus.endgame()),
+                    (-3 * middlegame, -3 * endgame)
+                );
             }
         }
     }
@@ -327,7 +333,10 @@ mod tests {
     #[test]
     fn tables_are_the_right_way_up() {
         let pawn = |color, sq: &str| {
-            piece_score(Piece::new(color, PieceKind::Pawn), Square::parse(sq).unwrap())
+            piece_score(
+                Piece::new(color, PieceKind::Pawn),
+                Square::parse(sq).unwrap(),
+            )
         };
         let entry = |i: usize| MATERIAL[0] + Score::new(PAWN_MIDDLEGAME[i], PAWN_ENDGAME[i]);
         // Second row of the table for white is rank 7, one step from promoting.

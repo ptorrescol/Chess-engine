@@ -131,7 +131,10 @@ mod tests {
         assert_eq!(structure(fen, Color::White), DOUBLED + ISOLATED * 2);
         // Only the front one of a doubled pair is passed.
         let fen = "4k3/8/8/8/2P5/2P5/8/4K3 w - - 0 1";
-        assert_eq!(structure(fen, Color::White), DOUBLED + ISOLATED * 2 + PASSED[3]);
+        assert_eq!(
+            structure(fen, Color::White),
+            DOUBLED + ISOLATED * 2 + PASSED[3]
+        );
     }
 
     #[test]
