@@ -1,56 +1,88 @@
 # Mayfly
 
-A UCI chess engine written in Rust, built phase by phase for fun and learning.
+[![Tests](https://github.com/ptorrescol/Mayfly/actions/workflows/tests.yml/badge.svg)](https://github.com/ptorrescol/Mayfly/actions/workflows/tests.yml)
 
-## Roadmap
+A UCI chess engine written from scratch in Rust, with no dependencies. It is made for very fast games, where each side has about a second for the whole game.
 
-1. **Move generation + perft.** Legal move generation, verified with a `perft N` command that prints each root move with its node count, then `Nodes searched: X`.
-2. **UCI protocol.** Talk to GUIs such as Cute Chess, Arena or En Croissant.
-3. **Search.** Alpha-beta, iterative deepening, move ordering, transposition table.
-4. **Evaluation.** Hand-crafted first, then NNUE.
-5. **Extras.** Own opening book, tuning for very fast time controls.
+Mayfly has no board of its own. To play against it, add it to a chess GUI such as Cute Chess, Arena or En Croissant.
+
+## Download
+
+There is a Windows version on the [releases page](https://github.com/ptorrescol/Mayfly/releases). Add the file to your GUI as a UCI engine. On other systems, build it yourself.
 
 ## Build
 
+You need [Rust](https://www.rust-lang.org/tools/install) 1.88 or newer.
+
 ```sh
 cargo build --release
-./target/release/mayfly
 ```
 
-## Usage
+The engine is then `target/release/mayfly` (`mayfly.exe` on Windows). Add that file to your GUI as a UCI engine.
 
-Add the program as a UCI engine in a chess GUI, or type commands by hand (`help` lists them all):
+The only UCI option is `Hash`, the size of the transposition table in MB (16 by default).
+
+## Using it by hand
+
+You can also run it in a terminal and type commands. `help` lists them all.
 
 ```
 position startpos moves e2e4 e7e5
-position fen r3k2r/p1ppqpb1/bn2pnp1/3PN3/1p2P3/2N2Q1p/PPPBBPPP/R3K2R w KQkq - 0 1
-perft 5
-d
-quit
-```
-
-`perft N` prints the node count under each root move, then the total.
-
-`go` searches for the best move:
-
-```
-go depth 6
 go movetime 50
-go infinite
-stop
-go wtime 60000 btime 60000 winc 1000 binc 1000
 ```
 
-Times are in milliseconds.
+Times are in milliseconds. Besides the usual UCI commands there are a few extra ones:
+
+- `d` shows the board
+- `eval` shows the evaluation of the position, term by term
+- `perft 5` counts all positions 5 moves deep, split by first move
+
+## How it works
+
+**Board:** bitboards, with magic bitboards for the sliding pieces. Move generation is checked with perft against published node counts.
+
+**Search**
+
+- Iterative deepening with principal variation search
+- Quiescence search on captures
+- Transposition table
+- Null-move pruning and late move reductions
+- Move ordering: table move, captures by MVV-LVA, killer moves, history
+
+**Evaluation:** written by hand, with separate middlegame and endgame values.
+
+- Material and piece-square tables, starting from PeSTO's
+- Pawn structure: passed, doubled and isolated pawns
+- Mobility
+- King safety: pawn cover and open files
+- Bishop pair, rooks on open files
+- A bonus for driving a lone king to the edge
+
+The values were tuned on 1.7 million positions from games Mayfly played against itself.
 
 ## Tests
 
 ```sh
-cargo test                            # unit tests + quick perft
-cargo test --release --test perft -- --ignored            # full perft suite, slower
-cargo test --release --test uci -- --ignored --nocapture  # fast games against itself
+cargo test
 ```
+
+Two slower tests only run when asked for:
+
+```sh
+cargo test --release --test perft -- --ignored
+cargo test --release --test uci -- --ignored --nocapture
+```
+
+The first is a deeper perft, the second plays fast games against itself.
+
+Changes that affect play are also tested in matches against the previous version, and kept only if they hold up.
+
+## Ideas for later
+
+- More pruning in the search
+- A neural network evaluation (NNUE)
+- An opening book
 
 ## License
 
-MIT
+[MIT](LICENSE)
