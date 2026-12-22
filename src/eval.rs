@@ -4,7 +4,8 @@
 //! and late (see `psqt`). The board keeps those sums up to date as pieces
 //! move, so here they only have to be blended.
 //!
-//! Then there is the pawn structure (see `pawns`), and a "mop-up" bonus for mating a lone king. A
+//! Then there is the pawn structure (see `pawns`), a few bonuses for
+//! pieces that work well with what is around them, and a "mop-up" bonus for mating a lone king. A
 //! mate with king and rook can be sixteen moves away, much further than
 //! the search sees, and until then every position is just "a rook up".
 //! The bonus makes the steps on the way there count as progress.
@@ -13,6 +14,7 @@
 //! from the point of view of the side to move: positive means the side to
 //! move is better. That is what a negamax search wants.
 
+use crate::bitboard::Bitboard;
 use crate::board::Board;
 use crate::pawns::pawn_structure;
 use crate::psqt::{MAX_PHASE, Score, material, piece_score};
@@ -21,6 +23,38 @@ use crate::types::{Color, Piece, PieceKind, Square};
 /// Rough piece values for deciding which captures to try first, indexed
 /// by `PieceKind::index()`. The evaluation has its own, see `psqt`.
 pub const PIECE_VALUES: [i32; 6] = [100, 320, 330, 500, 900, 0];
+
+/// For having both bishops. Each can only ever reach half the squares, but
+/// together they cover the whole board.
+const BISHOP_PAIR: Score = Score::new(25, 45);
+
+/// For every rook on a file without any pawns, where nothing is in its way.
+const ROOK_OPEN_FILE: Score = Score::new(25, 12);
+
+/// For every rook on a file with only enemy pawns: it isn't blocked by its
+/// own, and has something to attack.
+const ROOK_HALF_OPEN_FILE: Score = Score::new(12, 8);
+
+/// The bishop pair and rooks on open files.
+fn piece_bonuses(board: &Board, color: Color) -> Score {
+    let mut score = Score::ZERO;
+    // Two bishops on the same color of squares would need a promotion, so
+    // counting them is enough.
+    if board.pieces(color, PieceKind::Bishop).count() >= 2 {
+        score += BISHOP_PAIR;
+    }
+    let pawns = board.kind(PieceKind::Pawn);
+    let ours = board.pieces(color, PieceKind::Pawn);
+    for rook in board.pieces(color, PieceKind::Rook) {
+        let file = Bitboard::file(rook.file());
+        if (file & pawns).is_empty() {
+            score += ROOK_OPEN_FILE;
+        } else if (file & ours).is_empty() {
+            score += ROOK_HALF_OPEN_FILE;
+        }
+    }
+    score
+}
 
 /// Mop-up points for each step the lone king is away from the centre.
 const MOP_UP_EDGE: i32 = 10;
@@ -67,7 +101,8 @@ fn phase(board: &Board) -> i32 {
 /// The score of the position from the side to move's point of view.
 pub fn evaluate(board: &Board) -> i32 {
     let pawns = pawn_structure(board, Color::White) - pawn_structure(board, Color::Black);
-    let score = (board.piece_scores() + pawns).taper(phase(board))
+    let bonuses = piece_bonuses(board, Color::White) - piece_bonuses(board, Color::Black);
+    let score = (board.piece_scores() + pawns + bonuses).taper(phase(board))
         + mop_up(board, Color::White)
         - mop_up(board, Color::Black);
     match board.side_to_move {
@@ -84,6 +119,7 @@ pub struct EvalParts {
     pub material: [Score; 2],
     pub squares: [Score; 2],
     pub pawns: [Score; 2],
+    pub bonuses: [Score; 2],
     pub mop_up: [i32; 2],
     pub phase: i32,
 }
@@ -102,6 +138,7 @@ pub fn eval_parts(board: &Board) -> EvalParts {
             }
         }
         parts.pawns[side] = pawn_structure(board, color);
+        parts.bonuses[side] = piece_bonuses(board, color);
         parts.mop_up[side] = mop_up(board, color);
     }
     parts
@@ -232,6 +269,26 @@ mod tests {
             let total = |side: usize| parts.material[side] + parts.squares[side];
             assert_eq!(total(0) - total(1), board.piece_scores(), "after {text}");
         }
+    }
+
+    #[test]
+    fn bishop_pair() {
+        let bonus = |fen: &str| piece_bonuses(&Board::from_fen(fen).unwrap(), Color::White);
+        assert_eq!(bonus("2b1kb2/8/8/8/8/8/8/2B1KB2 w - - 0 1"), BISHOP_PAIR);
+        assert_eq!(bonus("2b1kb2/8/8/8/8/8/8/2B1KN2 w - - 0 1"), Score::ZERO);
+    }
+
+    #[test]
+    fn rooks_on_open_files() {
+        // White's rook is on a file with no pawns at all, then with only a
+        // black one, then with only a white one, and then with both.
+        let bonus = |fen: &str| piece_bonuses(&Board::from_fen(fen).unwrap(), Color::White);
+        assert_eq!(bonus("4k3/1p6/8/8/8/8/1P6/R3K3 w - - 0 1"), ROOK_OPEN_FILE);
+        assert_eq!(bonus("4k3/p7/8/8/8/8/1P6/R3K3 w - - 0 1"), ROOK_HALF_OPEN_FILE);
+        assert_eq!(bonus("4k3/1p6/8/8/8/8/P7/R3K3 w - - 0 1"), Score::ZERO);
+        assert_eq!(bonus("4k3/p7/8/8/8/8/P7/R3K3 w - - 0 1"), Score::ZERO);
+        // Every rook counts.
+        assert_eq!(bonus("4k3/8/8/8/8/8/8/R3K2R w - - 0 1"), ROOK_OPEN_FILE * 2);
     }
 
     #[test]
