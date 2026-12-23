@@ -44,7 +44,7 @@ Times are in milliseconds. Besides the usual UCI commands there are a few extra 
 **Search**
 
 - Iterative deepening with principal variation search
-- Quiescence search on captures
+- Quiescence search on captures, skipping those that lose material
 - Transposition table
 - Null-move pruning, futility pruning and late move reductions
 - Move ordering: table move, captures by MVV-LVA, killer moves, history, then losing captures (static exchange evaluation)

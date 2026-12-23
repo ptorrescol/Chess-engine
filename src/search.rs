@@ -17,16 +17,17 @@
 //! dangerous in the middle of an exchange. If the last move was QxP the
 //! evaluation sees a pawn won, even when the queen is lost next move (the
 //! "horizon effect"). So at depth 0 we keep searching, but only captures,
-//! until the position is quiet and the evaluation can be trusted.
+//! until the position is quiet and the evaluation can be trusted. Captures
+//! that lose material (see `see`) are left out: nobody has to play them,
+//! and there are a lot of them.
 //!
 //! Move ordering: alpha-beta gives the same answer whatever order the
 //! moves are tried in, but it only prunes when a good move comes early.
 //! With the best move first at every node it visits roughly the square
 //! root of the positions plain negamax does. So before searching, each
 //! move gets a guess at how good it is (see `order_score`), and the
-//! moves are tried best guess first. Captures that lose material (see
-//! `see`) go almost last. They aren't dropped, as one could be a good
-//! sacrifice.
+//! moves are tried best guess first. Captures that lose material go
+//! almost last. They aren't dropped, as one could be a good sacrifice.
 //!
 //! Iterative deepening: search depth 1, then 2, then 3, and so on until
 //! the time runs out. Each depth takes several times longer than the one
@@ -731,6 +732,9 @@ fn late_move_reduction(depth: u32, move_index: usize) -> u32 {
 /// There is no depth limit: every capture removes a piece, so capture
 /// sequences always run out.
 ///
+/// Captures that lose material are skipped. A sacrifice that works is
+/// then only seen by the main search, a little later.
+///
 /// Known simplification: when in check, standing pat isn't really
 /// allowed (the side to move must get out of check), and only captures
 /// are tried. Handling that properly can come later.
@@ -757,6 +761,10 @@ fn quiescence(board: &Board, mut alpha: i32, beta: i32, state: &mut SearchState)
 
     for i in 0..captures.len() {
         let mv = pick_best(&mut captures, &mut scores, i);
+        // Whoever would lose material by capturing just doesn't.
+        if loses_material(board, mv) {
+            continue;
+        }
         let mut next = board.clone();
         next.make_move(mv);
         let score = -quiescence(&next, -beta, -alpha, state);
@@ -1104,13 +1112,14 @@ mod tests {
 
     #[test]
     fn pruning_cuts_nodes() {
-        // Depth 6 takes about 36 thousand nodes. Without null moves it's
-        // about 71 thousand, without late move reductions 53, and without
-        // either half of futility pruning 44.
+        // Depth 6 takes about 27 thousand nodes. Without null moves it's
+        // about 37 thousand, without late move reductions 40, without
+        // either half of futility pruning 31 or more, and with losing
+        // captures in the quiescence search 36.
         let b = Board::from_fen("r2q1rk1/pp2bppp/2n1bn2/3p4/3N4/2N1B3/PPP1BPPP/R2Q1RK1 w - - 0 1")
             .unwrap();
         let r = search(&b, 6);
-        assert!(r.nodes < 42_000, "{}", r.nodes);
+        assert!(r.nodes < 30_000, "{}", r.nodes);
     }
 
     /// Plays `moves` from `fen`; returns the final position and the keys
