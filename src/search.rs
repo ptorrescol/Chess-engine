@@ -79,6 +79,10 @@
 //! Late move pruning: near the end of the search, once a number of quiet
 //! moves have been tried and none was good enough, the rest are skipped.
 //! They are sorted, so what is left are the least promising ones.
+//!
+//! Check extensions: a check has to be answered, and there are only a few
+//! ways to. So a position in check is searched one ply deeper, which costs
+//! little and keeps an attack from being cut off halfway.
 
 use std::sync::atomic::{self, AtomicBool};
 use std::time::Duration;
@@ -210,6 +214,8 @@ struct SearchState<'a> {
     /// searched. The root is at index `root`.
     keys: Vec<u64>,
     root: usize,
+    /// The depth being searched now.
+    root_depth: u32,
     /// Positions visited below each root move, over all depths.
     root_nodes: Vec<u64>,
 }
@@ -239,6 +245,7 @@ impl<'a> SearchState<'a> {
             stopped: false,
             keys,
             root: history.len(),
+            root_depth: 0,
             root_nodes: Vec::new(),
         }
     }
@@ -355,6 +362,7 @@ pub fn deepen(
     let mut depth_start = Duration::ZERO;
     let mut previous = Duration::ZERO;
     for depth in 1..=limits.depth.clamp(1, MAX_DEPTH) {
+        state.root_depth = depth;
         let found = search_root(board, &moves, best.index, depth, &mut state);
         if state.stopped {
             // The best move of the last depth is tried first, so anything
@@ -556,7 +564,7 @@ fn negamax(board: &Board, depth: u32, ply: i32, state: &mut SearchState) -> i32 
 /// back to the same position, searched less deeply.
 fn alpha_beta(
     board: &Board,
-    depth: u32,
+    mut depth: u32,
     mut alpha: i32,
     beta: i32,
     ply: i32,
@@ -569,6 +577,14 @@ fn alpha_beta(
     // A draw score has to respect the window like any other.
     if state.repeats(board, ply) {
         return 0.clamp(alpha, beta);
+    }
+
+    // Check extension, see the top of the file. Only up to twice the depth
+    // of this search, or a long series of checks would never end.
+    let in_check = board.in_check();
+    let exact = state.limits.exact;
+    if in_check && !exact && ply < 2 * state.root_depth as i32 {
+        depth += 1;
     }
 
     // Ask the table only after the repetition check, because it doesn't
@@ -589,7 +605,7 @@ fn alpha_beta(
 
     let mut moves = board.legal_moves();
     if moves.is_empty() {
-        return if board.in_check() { -MATE + ply } else { 0 };
+        return if in_check { -MATE + ply } else { 0 };
     }
     if fifty_moves(board) {
         return 0.clamp(alpha, beta);
@@ -619,8 +635,6 @@ fn alpha_beta(
         return score;
     }
 
-    let in_check = board.in_check();
-    let exact = state.limits.exact;
     // In check the evaluation says little, so there it isn't used.
     let eval = if in_check { -INFINITY } else { evaluate(board) };
 
