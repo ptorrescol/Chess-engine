@@ -33,7 +33,7 @@ use crate::psqt::{MAX_PHASE, Score};
 use crate::search::{self, Limits, SearchResult};
 use crate::time::TimeBudget;
 use crate::tt::{self, TranspositionTable};
-use crate::types::Color;
+use crate::types::{Color, Square};
 
 const HELP: &str = "\
 commands:
@@ -142,6 +142,8 @@ struct Game {
     board: Board,
     /// Keys of all the positions before the current one.
     history: Vec<u64>,
+    /// Where the last move captured something, if it did.
+    captured_on: Option<Square>,
 }
 
 impl Game {
@@ -149,6 +151,7 @@ impl Game {
         Game {
             board: Board::startpos(),
             history: Vec::new(),
+            captured_on: None,
         }
     }
 
@@ -176,6 +179,7 @@ impl Game {
                 .ok_or_else(|| format!("illegal move {text}"))?;
             game.history.push(game.board.hash());
             game.board.make_move(mv);
+            game.captured_on = mv.is_capture().then_some(mv.to());
         }
         Ok(game)
     }
@@ -267,12 +271,13 @@ struct Search {
 impl Search {
     fn start(
         game: &Game,
-        go: Go,
+        mut go: Go,
         received: Instant,
         table: &Arc<Mutex<TranspositionTable>>,
     ) -> Search {
         let stop = Arc::new(AtomicBool::new(false));
         let infinite = go.infinite;
+        go.limits.captured_on = game.captured_on;
         let board = game.board.clone();
         let history = game.history.clone();
         let flag = Arc::clone(&stop);

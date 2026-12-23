@@ -4,6 +4,10 @@
 //! once it has passed, no new depth is started. The hard one is checked
 //! during the search and stops it on the spot, because the next depth
 //! can turn out much slower than expected.
+//!
+//! Not every move deserves the same time. While the search runs, the soft
+//! limit is stretched when the choice looks difficult and shortened when
+//! it looks easy (see `Outlook`). The hard one always stays the same.
 
 use std::time::{Duration, Instant};
 
@@ -20,7 +24,53 @@ const RESERVE: Duration = Duration::from_millis(100);
 /// How many more moves we pretend the game will last, unless the GUI says
 /// more time is coming sooner. The time left is divided by this again on
 /// every move, so it shrinks but never runs out.
-const MOVES_TO_GO: u32 = 30;
+const MOVES_TO_GO: u32 = 22;
+
+/// How the soft limit changes, in percent, with the number of depths in a
+/// row that have agreed on the best move: fewer than 2, 4, 6, or more.
+const STABLE_PERCENT: [u32; 4] = [150, 100, 75, 50];
+
+/// When nearly all positions searched were about the best move, the others
+/// were easy to refute.
+const EASY_EFFORT: u64 = 90;
+const EASY_PERCENT: u32 = 60;
+
+/// The score has just dropped, so we may be in trouble.
+const DROP_PERCENT: u32 = 140;
+
+/// Taking back a piece is usually the only sensible move.
+const RECAPTURE_PERCENT: u32 = 10;
+
+/// What a finished depth says about how difficult the choice is.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct Outlook {
+    /// How many depths in a row have had the same best move.
+    pub stable_depths: u32,
+    /// The share of all positions searched below the best move, in percent.
+    pub effort: u64,
+    /// The score is clearly worse than at the last depth.
+    pub score_dropped: bool,
+    /// The move takes back a piece and was the best one at every depth.
+    pub recapture: bool,
+}
+
+impl Outlook {
+    /// What to multiply the soft limit by.
+    fn scale(&self) -> f64 {
+        let percent = |p: u32| p as f64 / 100.0;
+        let mut scale = percent(STABLE_PERCENT[(self.stable_depths / 2).min(3) as usize]);
+        if self.effort >= EASY_EFFORT {
+            scale *= percent(EASY_PERCENT);
+        }
+        if self.score_dropped {
+            scale *= percent(DROP_PERCENT);
+        }
+        if self.recapture {
+            scale = scale.min(percent(RECAPTURE_PERCENT));
+        }
+        scale
+    }
+}
 
 /// How long one move may take, counted from `start`.
 #[derive(Debug, Clone, Copy)]
@@ -80,16 +130,19 @@ impl TimeBudget {
         self.elapsed() >= self.hard
     }
 
-    /// Whether to start another depth, given how long the last one took
-    /// and the one before that.
-    pub fn allows_next_depth(&self, last: Duration, previous: Duration) -> bool {
+    /// Whether to start another depth, given how long the last one took,
+    /// the one before that, and how difficult the choice looks.
+    pub fn allows_next_depth(&self, last: Duration, previous: Duration, outlook: Outlook) -> bool {
         let elapsed = self.elapsed();
-        if elapsed >= self.soft {
+        if elapsed >= self.hard {
             return false;
         }
         // With a fixed move time, unused time is lost anyway: try.
         if self.soft == self.hard {
             return true;
+        }
+        if elapsed.as_secs_f64() >= self.soft.as_secs_f64() * outlook.scale() {
+            return false;
         }
         // Expect the next depth to grow as much as the last one did, and
         // at least twice. If that doesn't fit, save the time for later.
@@ -130,10 +183,10 @@ mod tests {
 
     #[test]
     fn clock_share() {
-        let b = TimeBudget::from_clock(Instant::now(), ms(3_100), ms(0), None);
+        let b = TimeBudget::from_clock(Instant::now(), ms(2_300), ms(0), None);
         assert_eq!(b.soft, ms(100));
         assert_eq!(b.hard, ms(200));
-        let b = TimeBudget::from_clock(Instant::now(), ms(3_100), ms(100), None);
+        let b = TimeBudget::from_clock(Instant::now(), ms(2_300), ms(100), None);
         assert_eq!(b.soft, ms(175));
     }
 
@@ -175,21 +228,49 @@ mod tests {
     }
 
     #[test]
+    fn easy_moves_take_less_time() {
+        let hard_choice = Outlook::default();
+        let settled = Outlook {
+            stable_depths: 9,
+            ..hard_choice
+        };
+        let one_sided = Outlook {
+            effort: 95,
+            ..settled
+        };
+        let recapture = Outlook {
+            recapture: true,
+            ..one_sided
+        };
+        let trouble = Outlook {
+            score_dropped: true,
+            ..hard_choice
+        };
+        let order = [trouble, hard_choice, settled, one_sided, recapture];
+        assert!(order.is_sorted_by(|a, b| a.scale() > b.scale()));
+    }
+
+    #[test]
     fn stops_between_depths() {
-        let b = TimeBudget::from_clock(Instant::now(), ms(600_000), ms(0), None);
+        // Same best move for two depths: the plain soft limit.
+        let normal = Outlook {
+            stable_depths: 2,
+            ..Outlook::default()
+        };
+        let b = TimeBudget::from_clock(Instant::now(), ms(440_000), ms(0), None);
         // The hard limit is 40 seconds.
-        assert!(b.allows_next_depth(ms(10), ms(2)));
-        assert!(b.allows_next_depth(ms(10_000), ms(5_000)));
+        assert!(b.allows_next_depth(ms(10), ms(2), normal));
+        assert!(b.allows_next_depth(ms(10_000), ms(5_000), normal));
         // Growing five times again would take 50 seconds.
-        assert!(!b.allows_next_depth(ms(10_000), ms(2_000)));
+        assert!(!b.allows_next_depth(ms(10_000), ms(2_000), normal));
         // With only one depth done there is no growth to go by yet.
-        assert!(b.allows_next_depth(ms(10), ms(0)));
+        assert!(b.allows_next_depth(ms(10), ms(0), normal));
         // Always expect it to double, even if the last one was quick.
-        assert!(!b.allows_next_depth(ms(25_000), ms(25_000)));
+        assert!(!b.allows_next_depth(ms(25_000), ms(25_000), normal));
         // A hundred times slower than the last: that one was free.
-        assert!(b.allows_next_depth(ms(1_000), ms(10)));
+        assert!(b.allows_next_depth(ms(1_000), ms(10), normal));
         let empty = TimeBudget::from_clock(Instant::now(), ms(0), ms(0), None);
-        assert!(!empty.allows_next_depth(ms(0), ms(0)));
+        assert!(!empty.allows_next_depth(ms(0), ms(0), normal));
         assert!(empty.out_of_time());
     }
 }

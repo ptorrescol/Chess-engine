@@ -83,9 +83,9 @@ use crate::board::Board;
 use crate::eval::{PIECE_VALUES, evaluate};
 use crate::moves::{MAX_MOVES, Move};
 use crate::see::loses_material;
-use crate::time::TimeBudget;
+use crate::time::{Outlook, TimeBudget};
 use crate::tt::{Bound, Entry, TranspositionTable};
-use crate::types::{Color, PieceKind};
+use crate::types::{Color, PieceKind, Square};
 
 /// Score for being checkmated right now. Mates further away are scored
 /// a little closer to zero (one point per ply), so the engine goes for
@@ -137,6 +137,13 @@ const LMR_MIN_DEPTH: u32 = 3;
 /// How many moves of a position always get the full depth.
 const LMR_FULL_MOVES: usize = 3;
 
+/// A score this much lower than at the last depth is a bad sign, and worth
+/// extra time.
+const SCORE_DROP: i32 = 30;
+
+/// Taking back is only played quickly once this depth has confirmed it.
+const RECAPTURE_MIN_DEPTH: u32 = 4;
+
 /// How often to look at the clock, in nodes (a power of two). About half
 /// a millisecond apart, and too rare to slow the search down.
 const CLOCK_INTERVAL: u64 = 512;
@@ -159,6 +166,8 @@ pub struct Limits {
     pub depth: u32,
     pub nodes: Option<u64>,
     pub budget: Option<TimeBudget>,
+    /// Where the opponent's last move captured something, if it did.
+    pub captured_on: Option<Square>,
 }
 
 impl Limits {
@@ -167,6 +176,7 @@ impl Limits {
             depth,
             nodes: None,
             budget: None,
+            captured_on: None,
         }
     }
 }
@@ -186,6 +196,8 @@ struct SearchState<'a> {
     /// searched. The root is at index `root`.
     keys: Vec<u64>,
     root: usize,
+    /// Positions visited below each root move, over all depths.
+    root_nodes: Vec<u64>,
 }
 
 /// For searches that nobody is going to interrupt.
@@ -213,6 +225,7 @@ impl<'a> SearchState<'a> {
             stopped: false,
             keys,
             root: history.len(),
+            root_nodes: Vec::new(),
         }
     }
 
@@ -322,6 +335,9 @@ pub fn deepen(
         .unwrap_or(0);
     let mut best = RootBest { index, score: 0 };
     let mut finished = 0;
+    state.root_nodes = vec![0; moves.len()];
+    let mut stable_depths = 0;
+    let mut always_best = true;
     let mut depth_start = Duration::ZERO;
     let mut previous = Duration::ZERO;
     for depth in 1..=limits.depth.clamp(1, MAX_DEPTH) {
@@ -334,8 +350,15 @@ pub fn deepen(
             }
             break;
         }
+        let previous_best = best;
         if let Some(found) = found {
             best = found;
+        }
+        if best.index == previous_best.index {
+            stable_depths += 1;
+        } else {
+            stable_depths = 0;
+            always_best &= depth == 1;
         }
         finished = depth;
         report(&SearchResult {
@@ -355,7 +378,17 @@ pub fn deepen(
             // With only one legal move there is nothing to think about.
             let now = budget.elapsed();
             let last = now.saturating_sub(depth_start);
-            if moves.len() == 1 || !budget.allows_next_depth(last, previous) {
+            let mv = moves[best.index];
+            let outlook = Outlook {
+                stable_depths,
+                effort: state.root_nodes[best.index] * 100 / state.nodes,
+                score_dropped: depth > 1 && best.score <= previous_best.score - SCORE_DROP,
+                recapture: always_best
+                    && depth >= RECAPTURE_MIN_DEPTH
+                    && mv.is_capture()
+                    && limits.captured_on == Some(mv.to()),
+            };
+            if moves.len() == 1 || !budget.allows_next_depth(last, previous, outlook) {
                 break;
             }
             depth_start = now;
@@ -402,6 +435,7 @@ fn search_root(
             Some(b) if index < b.index => b.score - 1,
             Some(b) => b.score,
         };
+        let nodes_before = state.nodes;
         let mut next = board.clone();
         next.make_move(moves[index]);
         // After the first move, ask only whether this one is better. See
@@ -416,6 +450,7 @@ fn search_root(
         if state.stopped {
             break;
         }
+        state.root_nodes[index] += state.nodes - nodes_before;
         if score > alpha {
             best = Some(RootBest { index, score });
         }
