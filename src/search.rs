@@ -24,7 +24,9 @@
 //! With the best move first at every node it visits roughly the square
 //! root of the positions plain negamax does. So before searching, each
 //! move gets a guess at how good it is (see `order_score`), and the
-//! moves are tried best guess first.
+//! moves are tried best guess first. Captures that lose material (see
+//! `see`) go almost last. They aren't dropped, as one could be a good
+//! sacrifice.
 //!
 //! Iterative deepening: search depth 1, then 2, then 3, and so on until
 //! the time runs out. Each depth takes several times longer than the one
@@ -79,6 +81,7 @@ use std::time::Duration;
 use crate::board::Board;
 use crate::eval::{PIECE_VALUES, evaluate};
 use crate::moves::{MAX_MOVES, Move};
+use crate::see::loses_material;
 use crate::time::TimeBudget;
 use crate::tt::{Bound, Entry, TranspositionTable};
 use crate::types::{Color, PieceKind};
@@ -797,13 +800,15 @@ fn is_quiet(mv: Move) -> bool {
 
 // Ordering scores, highest tried first. The bands don't overlap: first
 // the table's move, then captures and queen promotions, then the killers,
-// then the other quiet moves, and underpromotions last.
+// then the other quiet moves, then captures that lose material, and
+// underpromotions last.
 const TABLE_MOVE: i32 = 2_000_000;
 const TACTICAL_BASE: i32 = 1_000_000;
 const KILLER_1: i32 = 900_000;
 const KILLER_2: i32 = 800_000;
 /// History scores are kept below this so they stay under the killers.
 const HISTORY_MAX: i32 = 400_000;
+const LOSING_CAPTURE: i32 = -50_000;
 const UNDERPROMOTION: i32 = -100_000;
 
 /// What the search learns about quiet moves as it goes.
@@ -835,7 +840,12 @@ impl Ordering {
             None => {}
         }
         if mv.is_capture() {
-            return TACTICAL_BASE + mvv_lva(board, mv);
+            let base = if loses_material(board, mv) {
+                LOSING_CAPTURE
+            } else {
+                TACTICAL_BASE
+            };
+            return base + mvv_lva(board, mv);
         }
         let killers = self.killers[ply];
         if killers[0] == Some(mv) {
@@ -1264,6 +1274,24 @@ mod tests {
             .map(|i| pick_best(&mut moves, &mut scores, i).to_string())
             .collect();
         assert_eq!(&order[..3], ["c4d5", "d2d5", "c4b5"]);
+    }
+
+    #[test]
+    fn losing_captures_come_after_quiet_moves() {
+        // The pawn on d5 is protected, the one on a2 isn't.
+        let b = Board::from_fen("4k3/8/4p3/3p4/8/8/p2Q4/4K3 w - - 0 1").unwrap();
+        let ordering = Ordering::new();
+        let score = |mv| ordering.order_score(&b, b.parse_move(mv).unwrap(), 1);
+        assert!(score("d2a2") > score("d2d3"));
+        assert!(score("d2d5") < score("d2d3"));
+    }
+
+    #[test]
+    fn finds_a_queen_sacrifice() {
+        // Smothered mate: the queen gives herself up on g8, the rook has
+        // to take her, and the knight mates on f7.
+        let (mv, score) = best("r6k/6pp/7N/8/2Q5/8/8/6K1 w - - 0 1", 3);
+        assert_eq!((mv.as_str(), mate_in(score)), ("c4g8", Some(2)));
     }
 
     #[test]

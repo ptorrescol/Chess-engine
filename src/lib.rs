@@ -11,6 +11,7 @@ pub mod pawns;
 pub mod perft;
 pub mod psqt;
 pub mod search;
+pub mod see;
 pub mod time;
 pub mod tt;
 pub mod types;
