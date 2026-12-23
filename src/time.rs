@@ -28,18 +28,21 @@ const MOVES_TO_GO: u32 = 22;
 
 /// How the soft limit changes, in percent, with the number of depths in a
 /// row that have agreed on the best move: fewer than 2, 4, 6, or more.
-const STABLE_PERCENT: [u32; 4] = [150, 100, 75, 50];
+const STABLE_PERCENT: [u32; 4] = [146, 110, 76, 47];
 
 /// When nearly all positions searched were about the best move, the others
 /// were easy to refute.
-const EASY_EFFORT: u64 = 90;
-const EASY_PERCENT: u32 = 60;
+const EASY_EFFORT: u64 = 86;
+const EASY_PERCENT: u32 = 57;
 
 /// The score has just dropped, so we may be in trouble.
 const DROP_PERCENT: u32 = 140;
 
 /// Taking back a piece is usually the only sensible move.
-const RECAPTURE_PERCENT: u32 = 10;
+const RECAPTURE_PERCENT: u32 = 8;
+
+/// The hard limit, in percent of the soft one.
+const HARD_PERCENT: u32 = 245;
 
 /// What a finished depth says about how difficult the choice is.
 #[derive(Debug, Clone, Copy, Default)]
@@ -93,7 +96,7 @@ impl TimeBudget {
     }
 
     /// A share of the time left on our clock plus most of the increment.
-    /// A slow depth may take up to twice that, but never more than half
+    /// A slow depth may take more than twice that, but never more than half
     /// the clock.
     ///
     /// `moves_to_go` is how many moves are left until the clock gets more
@@ -111,7 +114,7 @@ impl TimeBudget {
         let usable = left.saturating_sub(RESERVE);
         let moves = moves_to_go.unwrap_or(MOVES_TO_GO).clamp(1, MOVES_TO_GO);
         let target = usable / moves + increment * 3 / 4;
-        let hard = (target * 2)
+        let hard = (target * HARD_PERCENT / 100)
             .min((usable + increment) / 2)
             .min(without_overhead(left) / 2);
         TimeBudget {
@@ -185,7 +188,7 @@ mod tests {
     fn clock_share() {
         let b = TimeBudget::from_clock(Instant::now(), ms(2_300), ms(0), None);
         assert_eq!(b.soft, ms(100));
-        assert_eq!(b.hard, ms(200));
+        assert_eq!(b.hard, ms(245));
         let b = TimeBudget::from_clock(Instant::now(), ms(2_300), ms(100), None);
         assert_eq!(b.soft, ms(175));
     }
@@ -252,13 +255,13 @@ mod tests {
 
     #[test]
     fn stops_between_depths() {
-        // Same best move for two depths: the plain soft limit.
+        // Same best move for two depths: close to the plain soft limit.
         let normal = Outlook {
             stable_depths: 2,
             ..Outlook::default()
         };
         let b = TimeBudget::from_clock(Instant::now(), ms(440_000), ms(0), None);
-        // The hard limit is 40 seconds.
+        // The hard limit is 49 seconds.
         assert!(b.allows_next_depth(ms(10), ms(2), normal));
         assert!(b.allows_next_depth(ms(10_000), ms(5_000), normal));
         // Growing five times again would take 50 seconds.

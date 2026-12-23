@@ -136,22 +136,21 @@ const NULL_MOVE_REDUCTION: u32 = 2;
 const REVERSE_FUTILITY_MAX_DEPTH: u32 = 4;
 
 /// How far ahead a side has to be for that, for every ply still to go.
-const REVERSE_FUTILITY_MARGIN: i32 = 100;
+const REVERSE_FUTILITY_MARGIN: i32 = 90;
 
 /// Futility pruning is used up to this many plies above the leaves.
 const FUTILITY_MAX_DEPTH: u32 = 3;
 
 /// How far behind a side has to be for that: a fixed part, and more for
 /// every ply still to go.
-const FUTILITY_BASE: i32 = 100;
-const FUTILITY_MARGIN: i32 = 100;
+const FUTILITY_BASE: i32 = 101;
+const FUTILITY_MARGIN: i32 = 68;
 
 /// Late move pruning is used up to this many plies above the leaves.
 const LATE_MOVE_MAX_DEPTH: u32 = 3;
 
-/// How many quiet moves are tried before that: this many, plus the square
-/// of the plies still to go.
-const LATE_MOVE_BASE: u32 = 3;
+/// How many quiet moves are tried before that, by plies still to go.
+const LATE_MOVE_LIMITS: [u32; LATE_MOVE_MAX_DEPTH as usize + 1] = [0, 3, 6, 11];
 
 /// Late move reductions start this many plies above the leaves.
 const LMR_MIN_DEPTH: u32 = 3;
@@ -161,7 +160,7 @@ const LMR_FULL_MOVES: usize = 3;
 
 /// A score this much lower than at the last depth is a bad sign, and worth
 /// extra time.
-const SCORE_DROP: i32 = 30;
+const SCORE_DROP: i32 = 33;
 
 /// Taking back is only played quickly once this depth has confirmed it.
 const RECAPTURE_MIN_DEPTH: u32 = 4;
@@ -761,7 +760,7 @@ fn alpha_beta(
         && beta - alpha == 1
         && !in_check
         && alpha > -MATE_THRESHOLD;
-    let quiet_limit = LATE_MOVE_BASE + depth * depth;
+    let quiet_limit = LATE_MOVE_LIMITS[depth.min(LATE_MOVE_MAX_DEPTH) as usize];
     let mut quiets = 0;
 
     let mut best_move = None;
@@ -855,7 +854,7 @@ fn alpha_beta(
 /// How many plies less a late quiet move is searched. The later the move
 /// and the more depth there is to save, the bigger the cut.
 fn late_move_reduction(depth: u32, move_index: usize) -> u32 {
-    1 + (depth >= 6) as u32 + (move_index >= 10) as u32
+    1 + (depth >= 6) as u32 + (move_index >= 8) as u32
 }
 
 /// Searches captures only, until the position is quiet. Same window
