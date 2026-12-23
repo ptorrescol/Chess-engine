@@ -75,6 +75,10 @@
 //! Futility pruning is the same idea from the other side: near the end of
 //! the search, a side that is far behind won't catch up with a quiet move.
 //! So only captures, promotions and checks are tried, plus the first move.
+//!
+//! Late move pruning: near the end of the search, once a number of quiet
+//! moves have been tried and none was good enough, the rest are skipped.
+//! They are sorted, so what is left are the least promising ones.
 
 use std::sync::atomic::{self, AtomicBool};
 use std::time::Duration;
@@ -131,6 +135,13 @@ const FUTILITY_MAX_DEPTH: u32 = 3;
 const FUTILITY_BASE: i32 = 100;
 const FUTILITY_MARGIN: i32 = 100;
 
+/// Late move pruning is used up to this many plies above the leaves.
+const LATE_MOVE_MAX_DEPTH: u32 = 3;
+
+/// How many quiet moves are tried before that: this many, plus the square
+/// of the plies still to go.
+const LATE_MOVE_BASE: u32 = 3;
+
 /// Late move reductions start this many plies above the leaves.
 const LMR_MIN_DEPTH: u32 = 3;
 
@@ -168,6 +179,8 @@ pub struct Limits {
     pub budget: Option<TimeBudget>,
     /// Where the opponent's last move captured something, if it did.
     pub captured_on: Option<Square>,
+    /// Leave out everything that could miss a move: slow, for testing.
+    pub exact: bool,
 }
 
 impl Limits {
@@ -177,6 +190,7 @@ impl Limits {
             nodes: None,
             budget: None,
             captured_on: None,
+            exact: false,
         }
     }
 }
@@ -606,13 +620,15 @@ fn alpha_beta(
     }
 
     let in_check = board.in_check();
+    let exact = state.limits.exact;
     // In check the evaluation says little, so there it isn't used.
     let eval = if in_check { -INFINITY } else { evaluate(board) };
 
     // Reverse futility, see the top of the file. Not when the exact score
     // is wanted, when mates are involved, or in pawn endings, where having
     // to move can cost everything.
-    if depth <= REVERSE_FUTILITY_MAX_DEPTH
+    if !exact
+        && depth <= REVERSE_FUTILITY_MAX_DEPTH
         && beta - alpha == 1
         && beta.abs() < MATE_THRESHOLD
         && !in_check
@@ -626,6 +642,7 @@ fn alpha_beta(
     // position already looks good enough. When the fifty-move rule is
     // close a pass would hide it, since it resets the clock.
     if can_pass
+        && !exact
         && depth >= NULL_MOVE_MIN_DEPTH
         && board.halfmove_clock < TT_MAX_CLOCK
         && board.has_pieces(board.side_to_move)
@@ -665,10 +682,21 @@ fn alpha_beta(
 
     // Futility, see the top of the file. When being mated is all there is
     // to improve on, every move counts.
-    let futile = depth <= FUTILITY_MAX_DEPTH
+    let futile = !exact
+        && depth <= FUTILITY_MAX_DEPTH
         && !in_check
         && alpha.abs() < MATE_THRESHOLD
         && eval + FUTILITY_BASE + FUTILITY_MARGIN * depth as i32 <= alpha;
+
+    // Late move pruning, see the top of the file. Not when the exact score
+    // is wanted, or as long as every move so far gets us mated.
+    let skip_late = !exact
+        && depth <= LATE_MOVE_MAX_DEPTH
+        && beta - alpha == 1
+        && !in_check
+        && alpha > -MATE_THRESHOLD;
+    let quiet_limit = LATE_MOVE_BASE + depth * depth;
+    let mut quiets = 0;
 
     let mut best_move = None;
     for i in 0..moves.len() {
@@ -678,6 +706,12 @@ fn alpha_beta(
         if futile && i > 0 && is_quiet(mv) && !next.in_check() {
             continue;
         }
+        if is_quiet(mv) {
+            quiets += 1;
+            if skip_late && quiets > quiet_limit && !next.in_check() {
+                continue;
+            }
+        }
         // The child's window is ours flipped round: what is good for us
         // is bad for them. After the first move, start by asking only
         // whether this one beats alpha.
@@ -685,7 +719,8 @@ fn alpha_beta(
         let mut score = alpha;
         // Moves that give check or get out of it are too forcing to
         // look at less closely, and killers have proved themselves.
-        if depth >= LMR_MIN_DEPTH
+        if !exact
+            && depth >= LMR_MIN_DEPTH
             && i >= LMR_FULL_MOVES
             && is_quiet(mv)
             && scores[i] < KILLER_2
@@ -1097,6 +1132,7 @@ mod tests {
 
     #[test]
     fn alpha_beta_matches_negamax() {
+        // With everything off that can miss a move the two have to agree.
         // Plain negamax runs the capture search with no pruning at all,
         // which gets very slow in positions full of captures, so the
         // busy middlegames are only checked to depth 2.
@@ -1118,7 +1154,12 @@ mod tests {
         for (fen, max_depth) in fens {
             let b = Board::from_fen(fen).unwrap();
             for depth in 1..=max_depth {
-                let ab = search(&b, depth);
+                let limits = Limits {
+                    exact: true,
+                    ..Limits::depth(depth)
+                };
+                let mut tt = TranspositionTable::new(1);
+                let ab = deepen(&b, &[], limits, &mut tt, &NEVER, |_| {});
                 let nm = search_negamax(&b, depth);
                 assert_eq!(ab.best_move, nm.best_move, "{fen} depth {depth}");
                 assert_eq!(ab.score, nm.score, "{fen} depth {depth}");
