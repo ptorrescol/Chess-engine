@@ -16,10 +16,13 @@ use std::time::{Duration, Instant};
 /// costs nothing compared with losing the game on time.
 const OVERHEAD: Duration = Duration::from_millis(10);
 
-/// The last part of the clock, which is never planned for thinking. Even
-/// an instant move costs a little time, so in a long game without
-/// increment this is what the final moves are played on.
-const RESERVE: Duration = Duration::from_millis(100);
+/// The last part of the clock, which is never planned for thinking. With
+/// an increment it only has to cover the odd hiccup of the computer.
+const RESERVE: Duration = Duration::from_millis(30);
+
+/// The same without an increment. Even an instant move costs a little
+/// time, so this is what the final moves of a long game are played on.
+const RESERVE_NO_INCREMENT: Duration = Duration::from_millis(100);
 
 /// How many more moves we pretend the game will last, unless the GUI says
 /// more time is coming sooner. The time left is divided by this again on
@@ -111,7 +114,12 @@ impl TimeBudget {
         increment: Duration,
         moves_to_go: Option<u32>,
     ) -> TimeBudget {
-        let usable = left.saturating_sub(RESERVE);
+        let reserve = if increment.is_zero() {
+            RESERVE_NO_INCREMENT
+        } else {
+            RESERVE
+        };
+        let usable = left.saturating_sub(reserve);
         let moves = moves_to_go.unwrap_or(MOVES_TO_GO).clamp(1, MOVES_TO_GO);
         let target = usable / moves + increment * 3 / 4;
         let hard = (target * HARD_PERCENT / 100)
@@ -189,7 +197,7 @@ mod tests {
         let b = TimeBudget::from_clock(Instant::now(), ms(2_300), ms(0), None);
         assert_eq!(b.soft, ms(100));
         assert_eq!(b.hard, ms(245));
-        let b = TimeBudget::from_clock(Instant::now(), ms(2_300), ms(100), None);
+        let b = TimeBudget::from_clock(Instant::now(), ms(2_230), ms(100), None);
         assert_eq!(b.soft, ms(175));
     }
 
