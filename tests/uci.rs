@@ -60,6 +60,15 @@ impl Engine {
         }
     }
 
+    /// Waits for the engine's move, and the reply it expects if it says so.
+    fn best_move(&self) -> (String, Option<String>) {
+        let line = self.wait_for("bestmove");
+        let mut words = line.split_whitespace();
+        let mv = words.next().expect("no move").to_string();
+        let ponder = words.next() == Some("ponder");
+        (mv, words.next().filter(|_| ponder).map(str::to_string))
+    }
+
     fn is_quiet_for(&self, time: Duration) -> bool {
         let end = Instant::now() + time;
         while let Ok(line) = self
@@ -93,10 +102,12 @@ fn handshake() {
     engine.send("ucinewgame");
     engine.send("position startpos moves e2e4");
     engine.send("go depth 3");
-    let mv = engine.wait_for("bestmove");
+    let (mv, ponder) = engine.best_move();
     let mut board = Board::startpos();
     board.make_move(board.parse_move("e2e4").unwrap());
-    assert!(board.parse_move(&mv).is_some(), "{mv}");
+    board.make_move(board.parse_move(&mv).expect("illegal move"));
+    let ponder = ponder.expect("no ponder move");
+    assert!(board.parse_move(&ponder).is_some(), "{mv} {ponder}");
     engine.send("quit");
     assert!(engine.child.wait().unwrap().success());
 }
@@ -122,6 +133,42 @@ fn infinite_search_waits_for_stop() {
     engine.send("stop");
     assert!(engine.is_quiet_for(Duration::from_millis(50)));
     engine.send("go infinite");
+    engine.send("quit");
+    assert!(engine.child.wait().unwrap().success());
+}
+
+#[test]
+fn pondering() {
+    let mut engine = Engine::ours();
+    // Starting up takes a moment, which shouldn't count.
+    engine.send("isready");
+    engine.wait_for("readyok");
+    let wait = Duration::from_millis(200);
+    // The others have nothing left to search: one legal move, and mate in
+    // one. The answer still has to wait.
+    for position in [
+        "startpos moves e2e4 e7e5",
+        "fen 7k/8/8/8/8/8/6q1/7K w - - 0 1",
+        "fen 6k1/5ppp/8/8/8/8/8/R5K1 w - - 0 1",
+    ] {
+        for end in ["ponderhit", "stop"] {
+            engine.send(&format!("position {position}"));
+            engine.send("go ponder wtime 1000 btime 1000 winc 10 binc 10");
+            assert!(engine.is_quiet_for(wait), "{position}");
+            // It has thought for longer than it ever would on its own
+            // clock, so either way the move has to come at once.
+            engine.send(end);
+            let start = Instant::now();
+            engine.best_move();
+            assert!(start.elapsed() < wait / 2, "{position} {end}");
+        }
+    }
+    // Without anything to ponder on it means nothing.
+    engine.send("ponderhit");
+    engine.send("go infinite");
+    engine.send("ponderhit");
+    assert!(engine.is_quiet_for(wait));
+    engine.send("go ponder wtime 1000 btime 1000");
     engine.send("quit");
     assert!(engine.child.wait().unwrap().success());
 }
@@ -207,7 +254,7 @@ fn play_game(
             inc.as_millis()
         ));
         let start = Instant::now();
-        let answer = engine.wait_for("bestmove");
+        let (answer, _) = engine.best_move();
         let spent = start.elapsed();
         if spent > left[side] {
             break Outcome::TimeLoss(side);

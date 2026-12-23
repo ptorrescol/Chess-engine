@@ -18,9 +18,13 @@
 //!
 //! The search runs on its own thread. This one only reads commands, so it
 //! can react to "stop" or "isready" while the engine is thinking.
+//!
+//! With pondering, the GUI follows "bestmove e7e5 ponder g1f3" with the
+//! position after g1f3 and "go ponder". If the opponent plays g1f3 it
+//! sends "ponderhit", and otherwise "stop" and the real position.
 
 use std::io::{self, BufRead, Write};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::Ordering;
 use std::sync::{Arc, Mutex};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
@@ -28,9 +32,10 @@ use std::time::{Duration, Instant};
 use crate::attacks;
 use crate::board::Board;
 use crate::eval;
+use crate::moves::Move;
 use crate::perft::divide;
 use crate::psqt::{MAX_PHASE, Score};
-use crate::search::{self, Limits, SearchResult};
+use crate::search::{self, Control, Limits, SearchResult};
 use crate::time::TimeBudget;
 use crate::tt::{self, TranspositionTable};
 use crate::types::{Color, Square};
@@ -45,6 +50,8 @@ commands:
   go wtime <ms> btime <ms> [winc <ms>] [binc <ms>] [movestogo <n>]
                     think for a sensible share of the clock
   go infinite       think until 'stop'
+  go ponder ...     the same, but only counts the time from 'ponderhit' on
+  ponderhit  the opponent played the expected move
   stop       stop thinking and print the best move
   perft <depth>
   eval       show the static evaluation
@@ -78,6 +85,8 @@ pub fn run() {
                     tt::DEFAULT_MB,
                     tt::MAX_MB
                 );
+                // Only tells the GUI that we can. It decides when to ponder.
+                println!("option name Ponder type check default false");
                 println!("uciok");
             }
             ["isready"] => println!("readyok"),
@@ -98,6 +107,11 @@ pub fn run() {
                 Err(e) => println!("info string error: {e}"),
             },
             ["stop"] => stop(&mut running),
+            ["ponderhit"] => {
+                if let Some(search) = &running {
+                    search.ponder_hit();
+                }
+            }
             ["quit"] => {
                 stop(&mut running);
                 return;
@@ -112,7 +126,7 @@ pub fn run() {
                 }
             }
             // No other options and no debug mode.
-            ["setoption" | "debug" | "ponderhit", ..] => {}
+            ["setoption" | "debug", ..] => {}
 
             // Not part of UCI, for use by hand.
             ["d"] => println!("{}\nFEN: {}", game.board, game.board.to_fen()),
@@ -129,7 +143,7 @@ pub fn run() {
     // The input ended without "quit", e.g. because it came from a file.
     // Let the last search finish, unless it never would.
     if let Some(search) = running {
-        if search.infinite {
+        if search.infinite || search.control.pondering() {
             search.stop();
         } else {
             search.thread.join().ok();
@@ -192,6 +206,8 @@ struct Go {
     /// Don't answer before "stop", even when there is nothing left to
     /// search.
     infinite: bool,
+    /// Don't answer before "ponderhit" or "stop".
+    ponder: bool,
 }
 
 /// Parses the arguments of a "go" command.
@@ -200,6 +216,7 @@ fn parse_go(args: &[&str], side: Color, received: Instant) -> Result<Go, String>
     let mut limited = false;
     // UCI doesn't say what a bare "go" means; engines take it as infinite.
     let mut infinite = args.is_empty();
+    let mut ponder = false;
     let mut move_time = None;
     let mut moves_to_go = None;
     // Time left and increment, by color.
@@ -209,6 +226,10 @@ fn parse_go(args: &[&str], side: Color, received: Instant) -> Result<Go, String>
     let mut args = args.iter();
     while let Some(&name) = args.next() {
         match name {
+            "ponder" => {
+                ponder = true;
+                continue;
+            }
             "infinite" => {
                 infinite = true;
                 continue;
@@ -243,7 +264,11 @@ fn parse_go(args: &[&str], side: Color, received: Instant) -> Result<Go, String>
     }
 
     if infinite {
-        return Ok(Go { limits, infinite });
+        return Ok(Go {
+            limits,
+            infinite,
+            ponder,
+        });
     }
     limits.budget = match (move_time, left[side.index()]) {
         (Some(time), _) => Some(TimeBudget::move_time(received, time)),
@@ -258,12 +283,16 @@ fn parse_go(args: &[&str], side: Color, received: Instant) -> Result<Go, String>
     if !limited && limits.budget.is_none() {
         return Err("go needs a limit, the side to move's clock or 'infinite'".to_string());
     }
-    Ok(Go { limits, infinite })
+    Ok(Go {
+        limits,
+        infinite,
+        ponder,
+    })
 }
 
 /// A search on its own thread. It prints its own answer.
 struct Search {
-    stop: Arc<AtomicBool>,
+    control: Arc<Control>,
     infinite: bool,
     thread: JoinHandle<()>,
 }
@@ -275,36 +304,46 @@ impl Search {
         received: Instant,
         table: &Arc<Mutex<TranspositionTable>>,
     ) -> Search {
-        let stop = Arc::new(AtomicBool::new(false));
+        let control = Arc::new(Control::new());
+        control.pondering.store(go.ponder, Ordering::Relaxed);
         let infinite = go.infinite;
         go.limits.captured_on = game.captured_on;
         let board = game.board.clone();
         let history = game.history.clone();
-        let flag = Arc::clone(&stop);
+        let steering = Arc::clone(&control);
         let table = Arc::clone(table);
         let thread = thread::spawn(move || {
             let report = |result: &SearchResult| send(&info(result, received.elapsed()));
             let mut tt = table.lock().unwrap();
-            let result = search::deepen(&board, &history, go.limits, &mut tt, &flag, report);
+            let result = search::deepen(&board, &history, go.limits, &mut tt, &steering, report);
             // park() may also return for no reason, so check each time.
-            while infinite && !flag.load(Ordering::Relaxed) {
+            while (infinite || steering.pondering()) && !steering.stopped() {
                 thread::park();
             }
             match result.best_move {
-                Some(mv) => send(&format!("bestmove {mv}")),
+                Some(mv) => match expected_reply(&board, mv, &tt) {
+                    Some(reply) => send(&format!("bestmove {mv} ponder {reply}")),
+                    None => send(&format!("bestmove {mv}")),
+                },
                 None => send("bestmove (none)"),
             }
         });
         Search {
-            stop,
+            control,
             infinite,
             thread,
         }
     }
 
+    /// The opponent played the move we were pondering on.
+    fn ponder_hit(&self) {
+        self.control.pondering.store(false, Ordering::Relaxed);
+        self.thread.thread().unpark();
+    }
+
     /// Ends the search and waits until it has printed its move.
     fn stop(self) {
-        self.stop.store(true, Ordering::Relaxed);
+        self.control.stop.store(true, Ordering::Relaxed);
         self.thread.thread().unpark();
         self.thread.join().ok();
     }
@@ -314,6 +353,14 @@ fn stop(running: &mut Option<Search>) {
     if let Some(search) = running.take() {
         search.stop();
     }
+}
+
+/// What the opponent will probably answer to `mv`, if the table knows.
+fn expected_reply(board: &Board, mv: Move, tt: &TranspositionTable) -> Option<Move> {
+    let mut next = board.clone();
+    next.make_move(mv);
+    let reply = tt.get(next.hash(), 0)?.best_move?;
+    next.legal_moves().contains(&reply).then_some(reply)
 }
 
 /// Prints a line. Unlike println! it doesn't panic if the GUI is gone.
@@ -411,7 +458,9 @@ mod tests {
         assert!(go("infinite").unwrap().infinite);
         assert!(go("").unwrap().infinite);
         // Unknown options are skipped.
-        assert_eq!(go("ponder depth 3 foo 4").unwrap().limits.depth, 3);
+        assert_eq!(go("depth 3 foo 4").unwrap().limits.depth, 3);
+        let ponder = go("ponder wtime 1000 btime 1000").unwrap();
+        assert!(ponder.ponder && ponder.limits.budget.is_some());
     }
 
     #[test]

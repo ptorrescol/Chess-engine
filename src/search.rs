@@ -83,6 +83,13 @@
 //! Check extensions: a check has to be answered, and there are only a few
 //! ways to. So a position in check is searched one ply deeper, which costs
 //! little and keeps an attack from being cut off halfway.
+//!
+//! Pondering: while the opponent thinks, search the position after the
+//! reply we expect. The clock doesn't count until they really play it
+//! ("ponderhit"). The time limits then apply as if the search had been on
+//! our own clock from the start, so if it has already had enough time the
+//! answer comes at once. If they play something else, the search is thrown
+//! away, but what it found is still in the table.
 
 use std::sync::atomic::{self, AtomicBool};
 use std::time::Duration;
@@ -199,14 +206,43 @@ impl Limits {
     }
 }
 
+/// How another thread steers a running search.
+#[derive(Debug, Default)]
+pub struct Control {
+    /// Set to end the search early.
+    pub stop: AtomicBool,
+    /// Set while it's the opponent's turn. Until it's cleared the time
+    /// budget is ignored.
+    pub pondering: AtomicBool,
+}
+
+impl Control {
+    pub const fn new() -> Control {
+        Control {
+            stop: AtomicBool::new(false),
+            pondering: AtomicBool::new(false),
+        }
+    }
+
+    pub fn stopped(&self) -> bool {
+        self.stop.load(atomic::Ordering::Relaxed)
+    }
+
+    pub fn pondering(&self) -> bool {
+        self.pondering.load(atomic::Ordering::Relaxed)
+    }
+}
+
 /// What one search keeps track of while it runs.
 struct SearchState<'a> {
     nodes: u64,
     ordering: Ordering,
     tt: &'a mut TranspositionTable,
     limits: Limits,
-    /// Set from another thread to end the search early.
-    stop: &'a AtomicBool,
+    control: &'a Control,
+    /// The time spent pondering is already enough, so the move can be
+    /// played as soon as it's our turn.
+    enough: bool,
     /// Set when the search has to end. From then on every score is
     /// meaningless and all the calls just return.
     stopped: bool,
@@ -221,7 +257,7 @@ struct SearchState<'a> {
 }
 
 /// For searches that nobody is going to interrupt.
-static NEVER: AtomicBool = AtomicBool::new(false);
+static UNDISTURBED: Control = Control::new();
 
 impl<'a> SearchState<'a> {
     /// `history` holds the keys of the game's earlier positions, without
@@ -231,7 +267,7 @@ impl<'a> SearchState<'a> {
         history: &[u64],
         limits: Limits,
         tt: &'a mut TranspositionTable,
-        stop: &'a AtomicBool,
+        control: &'a Control,
     ) -> SearchState<'a> {
         let mut keys = Vec::with_capacity(history.len() + MAX_PLY);
         keys.extend_from_slice(history);
@@ -241,7 +277,8 @@ impl<'a> SearchState<'a> {
             ordering: Ordering::new(),
             tt,
             limits,
-            stop,
+            control,
+            enough: false,
             stopped: false,
             keys,
             root: history.len(),
@@ -255,8 +292,7 @@ impl<'a> SearchState<'a> {
     fn visit(&mut self) -> bool {
         self.nodes += 1;
         if self.nodes.is_multiple_of(CLOCK_INTERVAL)
-            && (self.stop.load(atomic::Ordering::Relaxed)
-                || self.limits.budget.is_some_and(|b| b.out_of_time()))
+            && (self.control.stopped() || self.out_of_time())
         {
             self.stopped = true;
         }
@@ -264,6 +300,13 @@ impl<'a> SearchState<'a> {
             self.stopped = true;
         }
         self.stopped
+    }
+
+    fn out_of_time(&self) -> bool {
+        self.limits
+            .budget
+            .is_some_and(|b| self.enough || b.out_of_time())
+            && !self.control.pondering()
     }
 
     /// Notes down the position reached at `ply` and returns true if it
@@ -309,7 +352,14 @@ fn fifty_moves(board: &Board) -> bool {
 /// Best move at exactly `depth` plies, however long it takes.
 pub fn search(board: &Board, depth: u32) -> SearchResult {
     let mut tt = TranspositionTable::new(1);
-    deepen(board, &[], Limits::depth(depth), &mut tt, &NEVER, |_| {})
+    deepen(
+        board,
+        &[],
+        Limits::depth(depth),
+        &mut tt,
+        &UNDISTURBED,
+        |_| {},
+    )
 }
 
 /// Best move that can be found within `budget`, looking at most
@@ -320,7 +370,7 @@ pub fn search_timed(board: &Board, max_depth: u32, budget: TimeBudget) -> Search
         ..Limits::depth(max_depth)
     };
     let mut tt = TranspositionTable::new(1);
-    deepen(board, &[], limits, &mut tt, &NEVER, |_| {})
+    deepen(board, &[], limits, &mut tt, &UNDISTURBED, |_| {})
 }
 
 /// Searches depth 1, 2, 3... and returns the result of the last depth
@@ -328,14 +378,13 @@ pub fn search_timed(board: &Board, max_depth: u32, budget: TimeBudget) -> Search
 ///
 /// `history` holds the keys of the positions played before this one, to
 /// recognise repetitions. `tt` is what earlier searches found, or an
-/// empty table. Setting `stop` ends the search within a fraction of a
-/// millisecond. `report` is called after every depth.
+/// empty table. `control` is looked at a few times per millisecond. `report` is called after every depth.
 pub fn deepen(
     board: &Board,
     history: &[u64],
     limits: Limits,
     tt: &mut TranspositionTable,
-    stop: &AtomicBool,
+    control: &Control,
     mut report: impl FnMut(&SearchResult),
 ) -> SearchResult {
     let moves = board.legal_moves();
@@ -343,7 +392,7 @@ pub fn deepen(
         return no_moves(board);
     }
     tt.new_search();
-    let mut state = SearchState::new(board, history, limits, tt, stop);
+    let mut state = SearchState::new(board, history, limits, tt, control);
 
     // The search for the last move usually has a good guess already. If
     // not even depth 1 gets anywhere, that or any other legal move beats
@@ -411,7 +460,10 @@ pub fn deepen(
                     && limits.captured_on == Some(mv.to()),
             };
             if moves.len() == 1 || !budget.allows_next_depth(last, previous, outlook) {
-                break;
+                state.enough = true;
+                if !control.pondering() {
+                    break;
+                }
             }
             depth_start = now;
             previous = last;
@@ -499,7 +551,7 @@ pub fn search_negamax(board: &Board, depth: u32) -> SearchResult {
     }
     // Has to be there, but isn't used.
     let mut tt = TranspositionTable::new(1);
-    let mut state = SearchState::new(board, &[], Limits::depth(depth), &mut tt, &NEVER);
+    let mut state = SearchState::new(board, &[], Limits::depth(depth), &mut tt, &UNDISTURBED);
     state.nodes += 1;
     let depth = depth.max(1);
     let mut best = RootBest {
@@ -1129,7 +1181,7 @@ mod tests {
         // quiescence is just the evaluation.
         let quiet = Board::from_fen("4k3/8/8/8/8/8/4P3/4K3 w - - 0 1").unwrap();
         let mut tt = TranspositionTable::new(1);
-        let mut state = SearchState::new(&quiet, &[], Limits::depth(1), &mut tt, &NEVER);
+        let mut state = SearchState::new(&quiet, &[], Limits::depth(1), &mut tt, &UNDISTURBED);
         assert_eq!(
             quiescence(&quiet, -INFINITY, INFINITY, &mut state),
             evaluate(&quiet)
@@ -1139,7 +1191,7 @@ mod tests {
         // pawn on c3, so the position is worth a rook to White, not
         // what the static evaluation says.
         let b = Board::from_fen("4k3/8/8/8/3r4/2P5/8/4K3 w - - 0 1").unwrap();
-        let mut state = SearchState::new(&b, &[], Limits::depth(1), &mut tt, &NEVER);
+        let mut state = SearchState::new(&b, &[], Limits::depth(1), &mut tt, &UNDISTURBED);
         let q = quiescence(&b, -INFINITY, INFINITY, &mut state);
         assert!(q > evaluate(&b) + 400, "{q} vs {}", evaluate(&b));
     }
@@ -1173,7 +1225,7 @@ mod tests {
                     ..Limits::depth(depth)
                 };
                 let mut tt = TranspositionTable::new(1);
-                let ab = deepen(&b, &[], limits, &mut tt, &NEVER, |_| {});
+                let ab = deepen(&b, &[], limits, &mut tt, &UNDISTURBED, |_| {});
                 let nm = search_negamax(&b, depth);
                 assert_eq!(ab.best_move, nm.best_move, "{fen} depth {depth}");
                 assert_eq!(ab.score, nm.score, "{fen} depth {depth}");
@@ -1227,7 +1279,7 @@ mod tests {
     fn is_repetition(fen: &str, moves: &str, root_ply: usize) -> bool {
         let (board, keys) = play(fen, moves);
         let mut tt = TranspositionTable::new(1);
-        let mut state = SearchState::new(&board, &[], Limits::depth(1), &mut tt, &NEVER);
+        let mut state = SearchState::new(&board, &[], Limits::depth(1), &mut tt, &UNDISTURBED);
         state.root = root_ply;
         let ply = (keys.len() - root_ply) as i32;
         state.keys = keys;
@@ -1257,7 +1309,14 @@ mod tests {
         // One table for all, the way it is in a game.
         let mut tt = TranspositionTable::new(1);
         for depth in 1..=4 {
-            let r = deepen(&board, &keys, Limits::depth(depth), &mut tt, &NEVER, |_| {});
+            let r = deepen(
+                &board,
+                &keys,
+                Limits::depth(depth),
+                &mut tt,
+                &UNDISTURBED,
+                |_| {},
+            );
             assert_ne!(r.best_move.unwrap().to_string(), "g1h1", "depth {depth}");
             assert!(r.score > 300, "depth {depth}: {}", r.score);
         }
@@ -1270,7 +1329,14 @@ mod tests {
         let fen = "6k1/5ppp/8/8/8/8/R4PPP/6K1 w - - 0 1";
         let (board, keys) = play(fen, "g1h1 g8h8 h1g1 h8g8 g1h1 g8h8 h1g1 h8g8 g1h1");
         let mut tt = TranspositionTable::new(1);
-        let r = deepen(&board, &keys, Limits::depth(1), &mut tt, &NEVER, |_| {});
+        let r = deepen(
+            &board,
+            &keys,
+            Limits::depth(1),
+            &mut tt,
+            &UNDISTURBED,
+            |_| {},
+        );
         assert_eq!(
             (r.best_move.unwrap().to_string().as_str(), r.score),
             ("g8h8", 0)
@@ -1294,8 +1360,8 @@ mod tests {
         // King and pawn endings are full of transpositions.
         let b = Board::from_fen("8/k7/3p4/p2P1p2/P2P1P2/8/8/K7 w - - 0 1").unwrap();
         let mut tt = TranspositionTable::new(1);
-        let first = deepen(&b, &[], Limits::depth(8), &mut tt, &NEVER, |_| {});
-        let again = deepen(&b, &[], Limits::depth(8), &mut tt, &NEVER, |_| {});
+        let first = deepen(&b, &[], Limits::depth(8), &mut tt, &UNDISTURBED, |_| {});
+        let again = deepen(&b, &[], Limits::depth(8), &mut tt, &UNDISTURBED, |_| {});
         assert_eq!(first.score, again.score);
         assert!(
             again.nodes * 5 < first.nodes,
@@ -1312,7 +1378,14 @@ mod tests {
         let mut tt = TranspositionTable::new(1);
         let mut keys = Vec::new();
         for _ in 0..100 {
-            let r = deepen(&board, &keys, Limits::depth(8), &mut tt, &NEVER, |_| {});
+            let r = deepen(
+                &board,
+                &keys,
+                Limits::depth(8),
+                &mut tt,
+                &UNDISTURBED,
+                |_| {},
+            );
             let Some(mv) = r.best_move else { break };
             keys.push(board.hash());
             board.make_move(mv);
@@ -1326,10 +1399,11 @@ mod tests {
 
     #[test]
     fn stops_when_told_to() {
-        let stop = AtomicBool::new(true);
+        let control = Control::default();
+        control.stop.store(true, atomic::Ordering::Relaxed);
         let b = Board::startpos();
         let mut tt = TranspositionTable::new(1);
-        let r = deepen(&b, &[], Limits::depth(MAX_DEPTH), &mut tt, &stop, |_| {});
+        let r = deepen(&b, &[], Limits::depth(MAX_DEPTH), &mut tt, &control, |_| {});
         assert!(b.legal_moves().contains(&r.best_move.unwrap()));
         assert!(r.nodes <= CLOCK_INTERVAL);
 
@@ -1337,7 +1411,7 @@ mod tests {
             nodes: Some(1_000),
             ..Limits::depth(MAX_DEPTH)
         };
-        let r = deepen(&b, &[], limits, &mut tt, &NEVER, |_| {});
+        let r = deepen(&b, &[], limits, &mut tt, &UNDISTURBED, |_| {});
         assert!(r.nodes <= 1_000, "{}", r.nodes);
     }
 
