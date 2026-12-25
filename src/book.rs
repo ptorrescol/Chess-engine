@@ -18,6 +18,10 @@ use crate::types::{Color, PieceKind, Square};
 
 const ENTRY_SIZE: usize = 16;
 
+/// Mayfly's own book: common openings that it judges good and that did
+/// well in fast games against other engines.
+static BUILT_IN: &[u8] = include_bytes!("book.bin");
+
 // Where each part of the key starts in RANDOM.
 const CASTLING: usize = 768;
 const EN_PASSANT: usize = 772;
@@ -36,6 +40,11 @@ pub struct Book {
 }
 
 impl Book {
+    /// The book that comes with the engine.
+    pub fn built_in() -> Book {
+        Book::from_bytes(BUILT_IN).expect("the built-in book is broken")
+    }
+
     pub fn open(path: &str) -> io::Result<Book> {
         Book::from_bytes(&fs::read(path)?)
             .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "not a Polyglot book"))
@@ -232,6 +241,36 @@ mod tests {
             .count();
         // 3000 on average. This far off is out of the question by chance.
         assert!((2700..3300).contains(&e4), "{e4}");
+    }
+
+    #[test]
+    fn built_in_book_covers_the_first_moves() {
+        let book = Book::built_in();
+        let start = Board::startpos();
+        assert!(!book.moves(&start).is_empty());
+        for &mv in &start.legal_moves() {
+            let mut board = start.clone();
+            board.make_move(mv);
+            assert!(!book.moves(&board).is_empty(), "no answer to {mv}");
+        }
+    }
+
+    /// Illegal moves are skipped, so a mistake would only show up here.
+    #[test]
+    fn built_in_book_moves_are_legal() {
+        let book = Book::built_in();
+        let start = Board::startpos();
+        for (mv, _) in book.moves(&start) {
+            let mut board = start.clone();
+            board.make_move(mv);
+            for &reply in &board.legal_moves() {
+                let mut next = board.clone();
+                next.make_move(reply);
+                let k = key(&next);
+                let entries = book.entries.iter().filter(|e| e.key == k && e.weight > 0);
+                assert_eq!(entries.count(), book.moves(&next).len(), "{mv} {reply}");
+            }
+        }
     }
 
     #[test]

@@ -71,7 +71,7 @@ pub fn run() {
     let table = Arc::new(Mutex::new(TranspositionTable::new(tt::DEFAULT_MB)));
     let mut game = Game::new();
     let mut running: Option<Search> = None;
-    let mut book = Book::default();
+    let mut book = Book::built_in();
     let mut use_book = true;
     for line in io::stdin().lock().lines() {
         let Ok(line) = line else { break };
@@ -147,7 +147,7 @@ pub fn run() {
                     .split_once(" value ")
                     .map_or("", |(_, path)| path.trim());
                 if path.is_empty() || path == "<empty>" {
-                    book = Book::default();
+                    book = Book::built_in();
                 } else {
                     match Book::open(path) {
                         Ok(b) => book = b,

@@ -4,7 +4,7 @@
 
 A UCI chess engine written from scratch in Rust, with no dependencies. It is made for very fast games, where each side has about a second for the whole game.
 
-Its strength is about 2585 Elo (± 76). That is an estimate from 80 games at 1 minute + 0.5 seconds against ten engines from the CCRL Blitz rating list.
+Its strength is about 2579 Elo (± 52). That is an estimate from 160 games at 1 minute + 0.5 seconds against ten engines from the CCRL Blitz rating list.
 
 Mayfly has no board of its own. To play against it, add it to a chess GUI such as Cute Chess, Arena or En Croissant.
 
@@ -26,6 +26,8 @@ The UCI options are:
 
 - `Hash`: the size of the transposition table in MB (16 by default)
 - `Ponder`: lets the GUI know that Mayfly can think on the opponent's time. Turn it on in the GUI.
+- `OwnBook`: play the first moves from the opening book (on by default)
+- `BookFile`: the path of another Polyglot book to use instead of the built-in one
 
 ## Using it by hand
 
@@ -44,29 +46,92 @@ Times are in milliseconds. Besides the usual UCI commands there are a few extra 
 
 ## How it works
 
-**Board:** bitboards, with magic bitboards for the sliding pieces. Move generation is checked with perft against published node counts.
+A chess engine needs three things: a board that knows the rules, a search that looks ahead, and an evaluation that says who is better when the search stops. Mayfly also has an opening book, and rules for how long to think. Each file in `src` starts with a longer explanation of its part.
 
-**Search**
+### Board
 
-- Iterative deepening with principal variation search
-- Quiescence search on captures, skipping those that lose material
-- Transposition table
-- Null-move pruning, futility pruning, late move pruning and late move reductions
-- Check extensions
-- Move ordering: table move, captures by MVV-LVA, killer moves, history, then losing captures (static exchange evaluation)
+The board is stored as bitboards: 64-bit numbers with one bit per square, one for each kind of piece. Magic bitboards make it quick to look up where rooks, bishops and queens can go. To check the rules, the engine counts every position a few moves deep (perft) and compares the total with published numbers.
 
-**Time:** each move gets a share of the clock. Obvious moves and recaptures are played faster, and difficult ones get more time.
+Code: `board.rs`, `movegen.rs`, `attacks.rs`
 
-**Evaluation:** written by hand, with separate middlegame and endgame values.
+### Search
 
-- Material and piece-square tables, starting from PeSTO's
+Mayfly searches one move deep, then two, then three, until its time is up (iterative deepening). It assumes that both sides play their best reply, and skips moves that can't change the result (alpha-beta, here as principal variation search).
+
+- **At the end of a line** it keeps looking at captures until the position is quiet, so it doesn't stop in the middle of an exchange. Captures that lose material are skipped.
+- **Positions it has seen before** are remembered in a transposition table.
+- **The most promising moves come first**, because then more of the others can be skipped: the best move from last time, then good captures, killer moves, quiet moves by how well they have done so far, and captures that lose material last.
+- **Unpromising moves get less work**: null-move pruning, futility pruning, late move pruning and late move reductions.
+- **Checks get more**: a position in check is searched one move deeper.
+
+Code: `search.rs`, `see.rs`, `tt.rs`
+
+### Evaluation
+
+The evaluation is written by hand. It adds up these terms, with separate values for the middlegame and the endgame:
+
+- What each piece is worth, and how good its square is
 - Pawn structure: passed, doubled and isolated pawns
-- Mobility
+- Mobility: how many squares the pieces can go to
 - King safety: pawn cover and open files
-- Bishop pair, rooks on open files
-- A bonus for driving a lone king to the edge
+- The bishop pair, and rooks on open files
+- A bonus for driving a lone king to the edge, to win simple endings
 
-The values were tuned on 1.7 million positions from games Mayfly played against itself.
+The piece-square tables started as the ones from PeSTO. Then nearly all the values were tuned together:
+
+1. Mayfly played 30,000 fast games against itself.
+2. 1.7 million quiet positions were taken from them, and each one got a short search.
+3. The values were adjusted until the evaluation predicted a mix of the game results (25%) and the search scores (75%) as well as possible.
+
+Tuning on the game results alone gave no gain in matches.
+
+Code: `eval.rs`, `psqt.rs`, `pawns.rs`, `mobility.rs`, `king.rs`
+
+### Time
+
+Each move gets a share of the clock. Obvious moves and recaptures are played faster. When the best move keeps changing or the score drops, Mayfly takes longer. With an increment it keeps 30 ms in reserve, and 100 ms without one.
+
+The time settings and some of the search settings were tuned with SPSA: thousands of fast games in which all the numbers are changed a little at a time, in whatever direction wins more.
+
+Code: `time.rs`
+
+### Opening book
+
+The book holds the first moves of a game, so Mayfly can play them at once and save its time for later. It was made for Mayfly and not copied from another book:
+
+1. **Collect:** the common moves came from 1.7 million games between strong players in the [Lichess Elite Database](https://database.nikonoel.fr/).
+2. **Check:** Mayfly searched the 75,000 positions it was most likely to reach, for much longer than it can in a fast game. It compared the common moves with its own favourite and dropped those that were clearly worse.
+3. **Choose:** it played about 17,000 one-second games from what was left, against other engines. The moves it scored best with are played most often, with some variety.
+4. **Test:** it played 3,000 games with the book and 3,000 without, against five engines whose games were not used in step 3. It scored 55.2% with the book and 50.6% without, about 32 Elo more (± 16).
+
+The first book was much smaller and looked far too good: it had learned to beat the few openings Mayfly plays without a book. That is why the last test uses other opponents.
+
+The book is in the Polyglot format, so other chess programs can open it.
+
+Code: `book.rs`, and the book itself in `book.bin`
+
+## What each step was worth
+
+Every change that affects play has to prove itself in games of 1 second + 0.01 seconds per move. The new version plays the old one until the result is clear (a sequential test, SPRT), and what doesn't hold up is dropped.
+
+| Step | Elo gained |
+| --- | --- |
+| Transposition table | +148 ± 65 |
+| Null-move pruning | +78 ± 43 |
+| Principal variation search and late move reductions | +72 ± 41 |
+| Separate middlegame and endgame values, pawn structure, bishop pair, open files | +131 ± 59 |
+| Tuning the evaluation | +19 ± 15 |
+| Mobility | +17 ± 14 |
+| King safety | +11 ± 9 |
+| Futility pruning | +91 ± 47 |
+| Handling captures that lose material | +70 ± 40 |
+| Late move pruning, check extensions, better use of time, tuning | +107 ± 52 |
+| Smaller time reserve | +10 ± 12 |
+| Opening book | +32 ± 16 |
+
+The numbers can't be added up. Most tests stop as soon as the gain is clear, which makes it look bigger than it is, and beating your own older version is easier than beating other engines. The smaller time reserve is likely a gain, but not proven. The book was tested against other engines instead of the previous version.
+
+Some ideas didn't make it because they gave no gain: aspiration windows, counting attackers near the king, and tuning again on newer games.
 
 ## Tests
 
@@ -83,13 +148,12 @@ cargo test --release --test uci -- --ignored --nocapture
 
 The first is a deeper perft, the second plays fast games against itself.
 
-Changes that affect play are also tested in matches against the previous version, and kept only if they hold up.
+GitHub runs the tests on every push. The scripts for matches, tuning and making the book are not in this repository yet.
 
 ## Ideas for later
 
 - More pruning in the search
 - A neural network evaluation (NNUE)
-- An opening book
 
 ## License
 
