@@ -4,15 +4,15 @@
 //!
 //! 1. Generate "pseudo-legal" moves: every move the pieces can make,
 //!    ignoring whether it leaves our own king in check.
-//! 2. For each one, play it on a copy of the board and throw it away if
-//!    our king is attacked afterwards.
+//! 2. Throw away the ones that leave our king attacked. Most moves can't,
+//!    so only the few that might are played on a copy of the board to
+//!    find out.
 //!
 //! Castling is the exception: the king may not castle out of, through or
 //! into check, so those squares are checked while generating.
 //!
-//! This is not the fastest method, but it is hard to get wrong. Once
-//! perft proves it correct we can speed it up and use perft to prove the
-//! faster version is still right.
+//! This is not the fastest method, but it is hard to get wrong, and perft
+//! proves it right.
 
 use crate::attacks::{
     bishop_attacks, king_attacks, knight_attacks, pawn_attacks, queen_attacks, rook_attacks,
@@ -141,7 +141,19 @@ impl Board {
     pub fn legal_moves(&self) -> MoveList {
         let mut moves = self.pseudo_legal_moves();
         let us = self.side_to_move;
+        let king = self.king_square(us);
+        let in_check = self.in_check();
+        // Seen from the king along ranks, files and diagonals, these are
+        // the first pieces in each direction. Only they can be shielding it.
+        let shields = queen_attacks(king, self.occupied());
         moves.retain(|mv| {
+            // En passant is special because it takes two pawns off a line
+            // at once.
+            let risky =
+                in_check || mv.from() == king || shields.contains(mv.from()) || mv.is_en_passant();
+            if !risky {
+                return true;
+            }
             let mut after = self.clone();
             after.make_move(mv);
             !after.is_attacked(after.king_square(us), us.flip())
