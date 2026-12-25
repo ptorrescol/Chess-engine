@@ -2,82 +2,30 @@
 
 [![Tests](https://github.com/ptorrescol/Mayfly/actions/workflows/tests.yml/badge.svg)](https://github.com/ptorrescol/Mayfly/actions/workflows/tests.yml)
 
-A UCI chess engine written from scratch in Rust, with no dependencies. It is made for very fast games, where each side has about a second for the whole game.
+Mayfly is a chess engine written from scratch in Rust, with no dependencies. It is made for very fast games, where each side has about a second for the whole game.
 
 Its strength is about 2579 Elo (± 52). That is an estimate from 160 games at 1 minute + 0.5 seconds against ten engines from the CCRL Blitz rating list.
 
-Mayfly has no board of its own. To play against it, add it to a chess GUI such as Cute Chess, Arena or En Croissant.
+The main ideas behind it:
 
-## Download
+- **Every improvement is measured.** A change that affects how Mayfly plays stays only if it holds up in hundreds or thousands of fast games.
+- **It learned from its own games.** The numbers it uses to judge a position were tuned on 30,000 games it played against itself.
+- **It has its own opening book.** Mayfly checked 75,000 opening positions itself and prefers the moves it gets the best results with.
+- **It spends its second carefully.** Obvious moves are played almost at once, and difficult ones get more time.
 
-There is a Windows version on the [releases page](https://github.com/ptorrescol/Mayfly/releases). Add the file to your GUI as a UCI engine. On other systems, build it yourself.
+## How it was built
 
-## Build
+### 1. The basics
 
-You need [Rust](https://www.rust-lang.org/tools/install) 1.88 or newer.
+First came a board that knows the rules of chess, a search that looks ahead, and an evaluation that says who is better when the search stops. The rules were checked by counting all the positions a few moves deep and comparing the totals with published numbers.
 
-```sh
-cargo build --release
-```
+### 2. A better search, one step at a time
 
-The engine is then `target/release/mayfly` (`mayfly.exe` on Windows). Add that file to your GUI as a UCI engine.
+Looking at every move is too slow, so most of the work went into skipping moves that don't matter and looking at the promising ones first. Each technique was added and tested by itself or in a small group.
 
-The UCI options are:
+### 3. Tuning the evaluation
 
-- `Hash`: the size of the transposition table in MB (16 by default)
-- `Ponder`: lets the GUI know that Mayfly can think on the opponent's time. Turn it on in the GUI.
-- `OwnBook`: play the first moves from the opening book (on by default)
-- `BookFile`: the path of another Polyglot book to use instead of the built-in one
-
-## Using it by hand
-
-You can also run it in a terminal and type commands. `help` lists them all.
-
-```
-position startpos moves e2e4 e7e5
-go movetime 50
-```
-
-Times are in milliseconds. Besides the usual UCI commands there are a few extra ones:
-
-- `d` shows the board
-- `eval` shows the evaluation of the position, term by term
-- `perft 5` counts all positions 5 moves deep, split by first move
-
-## How it works
-
-A chess engine needs three things: a board that knows the rules, a search that looks ahead, and an evaluation that says who is better when the search stops. Mayfly also has an opening book, and rules for how long to think. Each file in `src` starts with a longer explanation of its part.
-
-### Board
-
-The board is stored as bitboards: 64-bit numbers with one bit per square, one for each kind of piece. Magic bitboards make it quick to look up where rooks, bishops and queens can go. To check the rules, the engine counts every position a few moves deep (perft) and compares the total with published numbers.
-
-Code: `board.rs`, `movegen.rs`, `attacks.rs`
-
-### Search
-
-Mayfly searches one move deep, then two, then three, until its time is up (iterative deepening). It assumes that both sides play their best reply, and skips moves that can't change the result (alpha-beta, here as principal variation search).
-
-- **At the end of a line** it keeps looking at captures until the position is quiet, so it doesn't stop in the middle of an exchange. Captures that lose material are skipped.
-- **Positions it has seen before** are remembered in a transposition table.
-- **The most promising moves come first**, because then more of the others can be skipped: the best move from last time, then good captures, killer moves, quiet moves by how well they have done so far, and captures that lose material last.
-- **Unpromising moves get less work**: null-move pruning, futility pruning, late move pruning and late move reductions.
-- **Checks get more**: a position in check is searched one move deeper.
-
-Code: `search.rs`, `see.rs`, `tt.rs`
-
-### Evaluation
-
-The evaluation is written by hand. It adds up these terms, with separate values for the middlegame and the endgame:
-
-- What each piece is worth, and how good its square is
-- Pawn structure: passed, doubled and isolated pawns
-- Mobility: how many squares the pieces can go to
-- King safety: pawn cover and open files
-- The bishop pair, and rooks on open files
-- A bonus for driving a lone king to the edge, to win simple endings
-
-The piece-square tables started as the ones from PeSTO. Then nearly all the values were tuned together:
+The evaluation is a set of rules written by hand, such as what a knight is worth or how bad a doubled pawn is. The values of its pieces and squares started as the ones from PeSTO, a well-known set. Then nearly all the values were tuned together:
 
 1. Mayfly played 30,000 fast games against itself.
 2. 1.7 million quiet positions were taken from them, and each one got a short search.
@@ -85,17 +33,11 @@ The piece-square tables started as the ones from PeSTO. Then nearly all the valu
 
 Tuning on the game results alone gave no gain in matches.
 
-Code: `eval.rs`, `psqt.rs`, `pawns.rs`, `mobility.rs`, `king.rs`
+### 4. Tuning the time
 
-### Time
+How long to think about each move, and some of the search settings, were tuned with SPSA: thousands of fast games in which all the numbers are changed a little at a time, in whatever direction wins more.
 
-Each move gets a share of the clock. Obvious moves and recaptures are played faster. When the best move keeps changing or the score drops, Mayfly takes longer. With an increment it keeps 30 ms in reserve, and 100 ms without one.
-
-The time settings and some of the search settings were tuned with SPSA: thousands of fast games in which all the numbers are changed a little at a time, in whatever direction wins more.
-
-Code: `time.rs`
-
-### Opening book
+### 5. The opening book
 
 The book holds the first moves of a game, so Mayfly can play them at once and save its time for later. It was made for Mayfly and not copied from another book:
 
@@ -106,13 +48,9 @@ The book holds the first moves of a game, so Mayfly can play them at once and sa
 
 The first book was much smaller and looked far too good: it had learned to beat the few openings Mayfly plays without a book. That is why the last test uses other opponents.
 
-The book is in the Polyglot format, so other chess programs can open it.
+### What each step was worth
 
-Code: `book.rs`, and the book itself in `book.bin`
-
-## What each step was worth
-
-Every change that affects play has to prove itself in games of 1 second + 0.01 seconds per move. The new version plays the old one until the result is clear (a sequential test, SPRT), and what doesn't hold up is dropped.
+Each change was tested in games of 1 second + 0.01 seconds per move. The new version plays the old one until the result is clear (a sequential test, SPRT), and what doesn't hold up is dropped.
 
 | Step | Elo gained |
 | --- | --- |
@@ -133,7 +71,92 @@ The numbers can't be added up. Most tests stop as soon as the gain is clear, whi
 
 Some ideas didn't make it because they gave no gain: aspiration windows, counting attackers near the king, and tuning again on newer games.
 
-## Tests
+## How to use it
+
+Mayfly has no board of its own. To play against it, you need a chess program that supports UCI engines, such as Cute Chess, Arena or En Croissant.
+
+There is a Windows version on the [releases page](https://github.com/ptorrescol/Mayfly/releases). Download the file and add it to that program. On other systems, [build it yourself](#building-it).
+
+These are the settings you can change there:
+
+- `Hash`: the size of the transposition table in MB (16 by default)
+- `Ponder`: Mayfly can also think on the opponent's time. Turn this on in your chess program.
+- `OwnBook`: play the first moves from the opening book (on by default)
+- `BookFile`: the path of another Polyglot book to use instead of the built-in one
+
+## Technical details
+
+Each file in `src` starts with a longer explanation of its part.
+
+### Board
+
+The board is stored as bitboards: 64-bit numbers with one bit per square, one for each kind of piece. Magic bitboards make it quick to look up where rooks, bishops and queens can go. The rules are checked with perft, which counts every position a few moves deep.
+
+Code: `board.rs`, `movegen.rs`, `attacks.rs`
+
+### Search
+
+Mayfly searches one move deep, then two, then three, until its time is up (iterative deepening). It assumes that both sides play their best reply, and skips moves that can't change the result (alpha-beta, here as principal variation search).
+
+- **At the end of a line** it keeps looking at captures until the position is quiet, so it doesn't stop in the middle of an exchange. Captures that lose material are skipped.
+- **Positions it has seen before** are remembered in a transposition table.
+- **The most promising moves come first**, because then more of the others can be skipped: the best move from last time, then good captures, killer moves, quiet moves by how well they have done so far, and captures that lose material last.
+- **Unpromising moves get less work**: null-move pruning, futility pruning, late move pruning and late move reductions.
+- **Checks get more**: a position in check is searched one move deeper.
+
+Code: `search.rs`, `see.rs`, `tt.rs`
+
+### Evaluation
+
+The evaluation adds up these terms, with separate values for the middlegame and the endgame:
+
+- What each piece is worth, and how good its square is
+- Pawn structure: passed, doubled and isolated pawns
+- Mobility: how many squares the pieces can go to
+- King safety: pawn cover and open files
+- The bishop pair, and rooks on open files
+- A bonus for driving a lone king to the edge, to win simple endings
+
+Code: `eval.rs`, `psqt.rs`, `pawns.rs`, `mobility.rs`, `king.rs`
+
+### Time
+
+Each move gets a share of the clock. Obvious moves and recaptures are played faster. When the best move keeps changing or the score drops, Mayfly takes longer. With an increment it keeps 30 ms in reserve, and 100 ms without one.
+
+Code: `time.rs`
+
+### Opening book
+
+The book is in the Polyglot format, so other chess programs can open it. When it has several moves for a position, Mayfly picks one at random, and the better ones come up more often.
+
+Code: `book.rs`, and the book itself in `book.bin`
+
+### Building it
+
+You need [Rust](https://www.rust-lang.org/tools/install) 1.88 or newer.
+
+```sh
+cargo build --release
+```
+
+The engine is then `target/release/mayfly` (`mayfly.exe` on Windows).
+
+### Using it by hand
+
+You can also run Mayfly in a terminal and type commands. `help` lists them all.
+
+```
+position startpos moves e2e4 e7e5
+go movetime 50
+```
+
+Times are in milliseconds. Besides the usual UCI commands there are a few extra ones:
+
+- `d` shows the board
+- `eval` shows the evaluation of the position, term by term
+- `perft 5` counts all positions 5 moves deep, split by first move
+
+### Tests
 
 ```sh
 cargo test
@@ -148,12 +171,7 @@ cargo test --release --test uci -- --ignored --nocapture
 
 The first is a deeper perft, the second plays fast games against itself.
 
-GitHub runs the tests on every push. The scripts for matches, tuning and making the book are not in this repository yet.
-
-## Ideas for later
-
-- More pruning in the search
-- A neural network evaluation (NNUE)
+GitHub runs the tests on every push. The scripts for matches, tuning and making the book are not in this repository.
 
 ## License
 
