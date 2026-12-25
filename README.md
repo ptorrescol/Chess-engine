@@ -66,6 +66,7 @@ Each change was tested in games of 1 second + 0.01 seconds per move. The new ver
 | Late move pruning, check extensions, better use of time, tuning | +107 ± 52 |
 | Smaller time reserve | +10 ± 12 |
 | Opening book | +32 ± 16 |
+| Faster legal move check | +61 ± 36 |
 
 The numbers can't be added up. Most tests stop as soon as the gain is clear, which makes it look bigger than it is, and beating your own older version is easier than beating other engines. The smaller time reserve is likely a gain, but not proven. The book was tested against other engines instead of the previous version.
 
