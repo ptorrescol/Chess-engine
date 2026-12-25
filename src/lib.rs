@@ -1,6 +1,7 @@
 pub mod attacks;
 pub mod bitboard;
 pub mod board;
+pub mod book;
 pub mod eval;
 pub mod fen;
 pub mod king;
@@ -9,6 +10,7 @@ pub mod movegen;
 pub mod moves;
 pub mod pawns;
 pub mod perft;
+mod polyglot_keys;
 pub mod psqt;
 pub mod search;
 pub mod see;

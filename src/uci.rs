@@ -31,6 +31,7 @@ use std::time::{Duration, Instant};
 
 use crate::attacks;
 use crate::board::Board;
+use crate::book::Book;
 use crate::eval;
 use crate::moves::Move;
 use crate::perft::divide;
@@ -57,7 +58,7 @@ commands:
   eval       show the static evaluation
   d          show the board
   quit
-from a GUI: uci, isready, ucinewgame, setoption name Hash value <MB>";
+from a GUI: uci, isready, ucinewgame, setoption name <option> value <value>";
 
 /// Reads and answers commands until "quit" or the end of the input.
 pub fn run() {
@@ -70,6 +71,8 @@ pub fn run() {
     let table = Arc::new(Mutex::new(TranspositionTable::new(tt::DEFAULT_MB)));
     let mut game = Game::new();
     let mut running: Option<Search> = None;
+    let mut book = Book::default();
+    let mut use_book = true;
     for line in io::stdin().lock().lines() {
         let Ok(line) = line else { break };
         // The GUI's clock is already running, so ours starts here too.
@@ -87,6 +90,8 @@ pub fn run() {
                 );
                 // Only tells the GUI that we can. It decides when to ponder.
                 println!("option name Ponder type check default false");
+                println!("option name OwnBook type check default true");
+                println!("option name BookFile type string default <empty>");
                 println!("uciok");
             }
             ["isready"] => println!("readyok"),
@@ -102,6 +107,14 @@ pub fn run() {
             ["go", rest @ ..] => match parse_go(rest, game.board.side_to_move, received) {
                 Ok(go) => {
                     stop(&mut running);
+                    if use_book
+                        && go.is_game_move()
+                        && let Some(mv) = book.pick(&game.board)
+                    {
+                        println!("info string book move");
+                        println!("bestmove {mv}");
+                        continue;
+                    }
                     running = Some(Search::start(&game, go, received, &table));
                 }
                 Err(e) => println!("info string error: {e}"),
@@ -123,6 +136,23 @@ pub fn run() {
                         *table.lock().unwrap() = TranspositionTable::new(megabytes);
                     }
                     Err(_) => println!("info string error: Hash must be a number"),
+                }
+            }
+            ["setoption", "name", name, "value", value] if name.eq_ignore_ascii_case("ownbook") => {
+                use_book = value.eq_ignore_ascii_case("true");
+            }
+            ["setoption", "name", name, "value", ..] if name.eq_ignore_ascii_case("bookfile") => {
+                // Not from `words`, because the path may have spaces.
+                let path = line
+                    .split_once(" value ")
+                    .map_or("", |(_, path)| path.trim());
+                if path.is_empty() || path == "<empty>" {
+                    book = Book::default();
+                } else {
+                    match Book::open(path) {
+                        Ok(b) => book = b,
+                        Err(e) => println!("info string error: can't read {path}: {e}"),
+                    }
                 }
             }
             // No other options and no debug mode.
@@ -208,6 +238,14 @@ struct Go {
     infinite: bool,
     /// Don't answer before "ponderhit" or "stop".
     ponder: bool,
+}
+
+impl Go {
+    /// Whether this is a move in a game, and not analysis or pondering.
+    /// Only those come from the book.
+    fn is_game_move(&self) -> bool {
+        self.limits.budget.is_some() && !self.infinite && !self.ponder
+    }
 }
 
 /// Parses the arguments of a "go" command.

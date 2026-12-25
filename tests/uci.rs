@@ -113,6 +113,34 @@ fn handshake() {
 }
 
 #[test]
+fn opening_book() {
+    // One entry: 1. a4 from the starting position.
+    let mut entry = 0x463b96181691fc9c_u64.to_be_bytes().to_vec();
+    entry.extend([0x02, 0x18, 0, 1, 0, 0, 0, 0]);
+    let path = std::env::temp_dir().join(format!("mayfly book {}.bin", std::process::id()));
+    std::fs::write(&path, entry).unwrap();
+
+    let mut engine = Engine::ours();
+    engine.send(&format!("setoption name BookFile value {}", path.display()));
+    engine.send("position startpos");
+    engine.send("go wtime 1000 btime 1000");
+    assert_eq!(engine.best_move(), ("a2a4".to_string(), None));
+    // Not in the book.
+    engine.send("position startpos moves a2a4");
+    engine.send("go movetime 20");
+    engine.wait_for("info depth");
+    engine.best_move();
+    // Analysis, and with the book turned off.
+    engine.send("position startpos");
+    engine.send("go depth 4");
+    assert_ne!(engine.best_move().0, "a2a4");
+    engine.send("setoption name OwnBook value false");
+    engine.send("go movetime 20");
+    assert_ne!(engine.best_move().0, "a2a4");
+    std::fs::remove_file(&path).ok();
+}
+
+#[test]
 fn infinite_search_waits_for_stop() {
     let mut engine = Engine::ours();
     // The second one is mate in one: found at once, but the answer still
