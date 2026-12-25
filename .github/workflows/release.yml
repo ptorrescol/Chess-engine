@@ -23,4 +23,4 @@ jobs:
       - run: cargo test --release
       - run: cargo build --release
       - run: cp target/release/mayfly.exe "mayfly-$GITHUB_REF_NAME-windows-x64.exe"
-      - run: gh release create "$GITHUB_REF_NAME" mayfly-*.exe --verify-tag --title "Mayfly $GITHUB_REF_NAME" --notes "First release. Download the exe and add it to your chess GUI as a UCI engine."
+      - run: gh release create "$GITHUB_REF_NAME" mayfly-*.exe --verify-tag --title "Mayfly $GITHUB_REF_NAME" --notes-file .github/release-notes.md
