@@ -4,7 +4,15 @@
 
 Mayfly is a chess engine written from scratch in Rust, with no dependencies. It is made for very fast games, where each side has about a second for the whole game.
 
-Its strength is about 3080 Elo (± 25) at 1 second per game and about 3170 (± 74) at 1 minute. These are estimates from 1,200 and 180 games against three engines from the CCRL Blitz rating list. The margins only cover luck in the games.
+Its strength against three engines from the CCRL Blitz rating list:
+
+| Time per game | Elo | Games |
+| --- | --- | --- |
+| 1 second | 3082 ± 25 | 1,200 |
+| 1 minute | 3166 ± 74 | 180 |
+| 10 minutes | 3374 ± 246 | 35 |
+
+The margins only cover luck in the games. The 10-minute number is very rough: Mayfly won 33 of those games and drew the other 2, so the opponents were too weak to measure it well.
 
 The main ideas behind it:
 
