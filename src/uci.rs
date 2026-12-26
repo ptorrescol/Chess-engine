@@ -34,6 +34,7 @@ use crate::board::Board;
 use crate::book::Book;
 use crate::eval;
 use crate::moves::Move;
+use crate::nnue;
 use crate::perft::divide;
 use crate::psqt::{MAX_PHASE, Score};
 use crate::search::{self, Control, Limits, SearchResult};
@@ -64,6 +65,7 @@ from a GUI: uci, isready, ucinewgame, setoption name <option> value <value>";
 pub fn run() {
     // Build the tables now rather than on the first move's clock.
     attacks::init();
+    nnue::prepare();
     println!("Mayfly {}", env!("CARGO_PKG_VERSION"));
 
     // Every search locks the table until it's done, and there is only one
@@ -468,7 +470,10 @@ fn print_eval(board: &Board) {
     row("bonuses", parts.bonuses);
     println!("mop-up     {:15}   {:15}", parts.mop_up[0], parts.mop_up[1]);
     println!("phase: {} of {MAX_PHASE} (0 is all endgame)", parts.phase);
-    println!("score (side to move): {}", eval::evaluate(board));
+    println!("score by these rules:  {:5}", eval::evaluate(board));
+    println!("score by the network: {:6}", nnue::evaluate(board));
+    println!("Both are for the side to move. The network is what counts, unless a");
+    println!("side has only its king left.");
 }
 
 #[cfg(test)]

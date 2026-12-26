@@ -1,4 +1,8 @@
-//! Static evaluation: how good a position looks without searching.
+//! Handwritten evaluation: how good a position looks without searching.
+//!
+//! The search uses a neural network for this (see `nnue`), and these rules
+//! only when a side has nothing but its king left. They are also what the
+//! `eval` command explains, as the network can't say why it likes a position.
 //!
 //! The base is what every piece is worth on its square, early in the game
 //! and late (see `psqt`). The board keeps those sums up to date as pieces
