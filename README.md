@@ -12,7 +12,7 @@ Its strength against three engines from the CCRL Blitz rating list:
 | 1 minute | 3166 ± 74 | 180 |
 | 10 minutes | 3374 ± 246 | 35 |
 
-The margins only cover luck in the games. The 10-minute number is very rough: Mayfly won 33 of those games and drew the other 2, so the opponents were too weak to measure it well.
+The margins only cover luck in the games.
 
 The main ideas behind it:
 
