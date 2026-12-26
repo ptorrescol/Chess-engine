@@ -158,7 +158,7 @@ pub fn eval_parts(board: &Board) -> EvalParts {
 }
 
 #[cfg(test)]
-mod tests {
+pub mod tests {
     use super::*;
     use crate::types::Piece;
 
@@ -169,7 +169,7 @@ mod tests {
     /// The same position with colors swapped: every piece moves to the
     /// mirrored square (e2 -> e7) and changes color, and the other side
     /// is to move. Castling and en passant don't matter for the eval.
-    fn color_flip(board: &Board) -> Board {
+    pub fn color_flip(board: &Board) -> Board {
         let mut flipped = Board::empty();
         for i in 0..64 {
             let sq = Square::new(i);

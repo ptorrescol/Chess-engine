@@ -8,6 +8,7 @@ pub mod king;
 pub mod mobility;
 pub mod movegen;
 pub mod moves;
+pub mod nnue;
 pub mod pawns;
 pub mod perft;
 mod polyglot_keys;
