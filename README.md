@@ -4,12 +4,12 @@
 
 Mayfly is a chess engine written from scratch in Rust, with no dependencies. It is made for very fast games, where each side has about a second for the whole game.
 
-Its strength is about 2579 Elo (± 52). That is an estimate from 160 games at 1 minute + 0.5 seconds against ten engines from the CCRL Blitz rating list.
+Its strength is about 3080 Elo (± 25) at 1 second per game and about 3170 (± 74) at 1 minute. These are estimates from 1,200 and 180 games against three engines from the CCRL Blitz rating list. The margins only cover luck in the games.
 
 The main ideas behind it:
 
 - **Every improvement is measured.** A change that affects how Mayfly plays stays only if it holds up in hundreds or thousands of fast games.
-- **It learned from its own games.** The numbers it uses to judge a position were tuned on 30,000 games it played against itself.
+- **It judges positions with its own neural network.** The network is small enough to stay fast, and was trained from scratch for Mayfly on 182 million positions.
 - **It has its own opening book.** Mayfly checked 75,000 opening positions itself and prefers the moves it gets the best results with.
 - **It spends its second carefully.** Obvious moves are played almost at once, and difficult ones get more time.
 
@@ -25,7 +25,7 @@ Looking at every move is too slow, so most of the work went into skipping moves 
 
 ### 3. Tuning the evaluation
 
-The evaluation is a set of rules written by hand, such as what a knight is worth or how bad a doubled pawn is. The values of its pieces and squares started as the ones from PeSTO, a well-known set. Then nearly all the values were tuned together:
+Before the neural network, the evaluation was a set of rules written by hand, such as what a knight is worth or how bad a doubled pawn is. The values of its pieces and squares started as the ones from PeSTO, a well-known set. Then nearly all the values were tuned together:
 
 1. Mayfly played 30,000 fast games against itself.
 2. 1.7 million quiet positions were taken from them, and each one got a short search.
@@ -48,6 +48,23 @@ The book holds the first moves of a game, so Mayfly can play them at once and sa
 
 The first book was much smaller and looked far too good: it had learned to beat the few openings Mayfly plays without a book. That is why the last test uses other opponents.
 
+### 6. The neural network
+
+The network replaced the handwritten evaluation, and it was the biggest step of all. It learned from positions that stronger engines had already judged:
+
+1. **Data:** 182 million different positions, a little over half from the [Lichess evaluations](https://huggingface.co/datasets/Lichess/chess-position-evaluations) and the rest from training data of the Leela Chess Zero and Stockfish projects. Positions in check or with a capture as the best move were left out, because there the search has to find the answer.
+2. **Training:** a small program written for this, also in Rust, showed each network 2 billion positions. The network learned to predict the engine's score and, where it was known, a bit of the game's result.
+3. **Size:** a larger network judges better but is slower. Four sizes were trained and played each other at 1 second per game.
+
+| Neurons per side | Elo against the size before |
+| --- | --- |
+| 128 | |
+| 256 | +51 ± 25 |
+| 512 | +46 ± 23 |
+| 1024 | +13 ± 10 |
+
+The last step gained so little that a larger one wasn't tried. Training the largest one for twice as long gave nothing more, and a 512 network trained only on the Lichess positions was 59 Elo weaker (± 29).
+
 ### What each step was worth
 
 Each change was tested in games of 1 second + 0.01 seconds per move. The new version plays the old one until the result is clear (a sequential test, SPRT), and what doesn't hold up is dropped.
@@ -67,8 +84,9 @@ Each change was tested in games of 1 second + 0.01 seconds per move. The new ver
 | Smaller time reserve | +10 ± 12 |
 | Opening book | +32 ± 16 |
 | Faster legal move check | +61 ± 36 |
+| Neural network | +423 ± 31 |
 
-The numbers can't be added up. Most tests stop as soon as the gain is clear, which makes it look bigger than it is, and beating your own older version is easier than beating other engines. The smaller time reserve is likely a gain, but not proven. The book was tested against other engines instead of the previous version.
+The numbers can't be added up. Most tests stop as soon as the gain is clear, which makes it look bigger than it is, and beating your own older version is easier than beating other engines. The smaller time reserve is likely a gain, but not proven. The book was tested against other engines instead of the previous version. So was the network: over 1,200 games against the same three engines, Mayfly scored 86% with it and 37% without it.
 
 Some ideas didn't make it because they gave no gain: aspiration windows, counting attackers near the king, and tuning again on newer games.
 
@@ -109,7 +127,13 @@ Code: `search.rs`, `see.rs`, `tt.rs`
 
 ### Evaluation
 
-The evaluation adds up these terms, with separate values for the middlegame and the endgame:
+A small neural network of the kind called NNUE says how good a position is. It gets 768 yes-or-no inputs, one for each piece on each square, and has one hidden layer of 1024 neurons for each side. The output has eight sets of weights, chosen by how many pieces are left.
+
+A move changes only two to four of the inputs, so Mayfly updates the hidden layer instead of computing it again. All the arithmetic is in whole numbers, and on processors with AVX2 it handles 16 at a time.
+
+Code: `nnue.rs`, and the network itself in `network.bin`
+
+When a side has only its king left, the handwritten evaluation takes over, because it knows how to win those endings. It adds up these terms, with separate values for the middlegame and the endgame:
 
 - What each piece is worth, and how good its square is
 - Pawn structure: passed, doubled and isolated pawns
@@ -154,7 +178,7 @@ go movetime 50
 Times are in milliseconds. Besides the usual UCI commands there are a few extra ones:
 
 - `d` shows the board
-- `eval` shows the evaluation of the position, term by term
+- `eval` shows the handwritten evaluation term by term, and the network's score
 - `perft 5` counts all positions 5 moves deep, split by first move
 
 ### Tests
@@ -172,7 +196,11 @@ cargo test --release --test uci -- --ignored --nocapture
 
 The first is a deeper perft, the second plays fast games against itself.
 
-GitHub runs the tests on every push. The scripts for matches, tuning and making the book are not in this repository.
+GitHub runs the tests on every push. The scripts for matches, tuning, training and making the book are not in this repository.
+
+## Credits
+
+The network contains information from [T60T70wIsRightFarseer](https://huggingface.co/datasets/official-stockfish/master-binpacks), which is made available under the [Open Database License (ODbL)](https://opendatacommons.org/licenses/odbl/1-0/). The rest of its training data comes from the [Lichess position evaluations](https://huggingface.co/datasets/Lichess/chess-position-evaluations), which are in the public domain (CC0).
 
 ## License
 
